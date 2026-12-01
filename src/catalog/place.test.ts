@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Loader } from "../loader/index.ts";
@@ -162,7 +162,7 @@ describe("Placement.suggest", () => {
     expect(result.total).toBe(6);
   });
 
-  test("searches runs of letters, marks and digits of three or more code points, without stop words", async () => {
+  test("searches runs of letters, marks, digits and joiners of three or more code points, without stop words", async () => {
     const root = await fixture({
       ".contextrie": lines(
         "purpose: Root.",
@@ -172,12 +172,14 @@ describe("Placement.suggest", () => {
         "  - antrag.md: R\u00fcckerstattung beantragen.",
         "  - hindi.md: \u0917\u094d\u0930\u093e\u0939\u0915 \u0930\u093f\u092b\u0902\u0921 \u0928\u0940\u0924\u093f",
         "  - tamil.md: \u0baa\u0ba3\u0bae\u0bcd \u0ba4\u0bbf\u0bb0\u0bc1\u0bae\u0bcd\u0baa \u0b95\u0bca\u0bb3\u0bcd\u0b95\u0bc8",
+        "  - sinhala.md: \u0dc1\u0dca\u200d\u0dbb\u0dd3 \u0dbd\u0d82\u0d9a\u0dcf",
       ),
       "other.md": "",
       "refund.md": "",
       "antrag.md": "",
       "hindi.md": "",
       "tamil.md": "",
+      "sinhala.md": "",
     });
     const placement = new Placement(root);
     const files = (result: { suggestions: Suggestion[] }) => result.suggestions.map(({ file, score }) => [file, score]);
@@ -190,6 +192,8 @@ describe("Placement.suggest", () => {
     const tamil = await placement.suggest(
       "\u0bb5\u0bbe\u0b9f\u0bbf\u0b95\u0bcd\u0b95\u0bc8\u0baf\u0bbe\u0bb3\u0bb0\u0bcd \u0baa\u0ba3\u0bae\u0bcd \u0ba4\u0bbf\u0bb0\u0bc1\u0bae\u0bcd\u0baa",
     );
+    // A zero-width joiner stays inside the word.
+    const sinhala = await placement.suggest("\u0dc1\u0dca\u200d\u0dbb\u0dd3");
     // Decomposed text is normalized to NFC first, so the combining diaeresis stays inside the word.
     const decomposed = await placement.suggest("Ru\u0308ckerstattung");
 
@@ -210,6 +214,8 @@ describe("Placement.suggest", () => {
       "\u0ba4\u0bbf\u0bb0\u0bc1\u0bae\u0bcd\u0baa",
     ]);
     expect(files(tamil)).toEqual([["/tamil.md", 2]]);
+    expect(sinhala.words).toEqual(["\u0dc1\u0dca\u200d\u0dbb\u0dd3"]);
+    expect(files(sinhala)).toEqual([["/sinhala.md", 1]]);
     expect(decomposed.words).toEqual(["r\u00fcckerstattung"]);
     expect(files(decomposed)).toEqual([["/antrag.md", 1]]);
   });
@@ -330,7 +336,26 @@ describe("remembered destinations", () => {
       reasons: [{ source: "remembered", id: "newsletter" }],
     });
     await new Placement(root).confirm("alerts", "/policies/");
-    expect(await rootText(root)).toBe(`\uFEFFsources:\n  alerts: /policies/\n  newsletter: /docs/\n${ROOT}`);
+    expect(await rootText(root)).toBe(`\uFEFFsources:\n  newsletter: /docs/\n  alerts: /policies/\n${ROOT}`);
+  });
+
+  test("are read only from the root record", async () => {
+    const nested = lines("purpose: Documentation.", "entries:", "  - support/", "sources:", "  newsletter: /policies/");
+    const root = await fixture({
+      ".contextrie": ROOT,
+      "docs/.contextrie": nested,
+      "docs/support/.contextrie": lines("purpose: Explains company policies to customers.", "entries: []"),
+      "policies/.contextrie": lines("purpose: Company rules.", "entries: []"),
+    });
+    const placement = new Placement(root);
+
+    const result = await placement.suggest("customer", { source: "newsletter" });
+    await placement.confirm("newsletter", "/docs/");
+
+    expect(result.problems).toEqual([]);
+    expect(result.suggestions.map(({ directory, remembered }) => [directory, remembered])).toEqual([["/docs/support/", false]]);
+    expect(await rootText(root)).toBe(`${ROOT}sources:\n  newsletter: /docs/\n`);
+    expect(await readFile(join(root, "docs", ".contextrie"), "utf8")).toBe(nested);
   });
 
   test("that cannot be used are reported while the matches are still suggested", async () => {
@@ -392,13 +417,18 @@ describe("Placement.confirm", () => {
     });
   });
 
-  test("rewrites only the entries of an existing sources block, one line per source sorted by id", async () => {
-    const before = (entries: string) =>
+  test("changes the source's own line or adds one line after the last entry, keeping every other line", async () => {
+    const before = (news: string, added: string[] = []) =>
       lines(
         "purpose: Demo repository.",
         "sources: # remembered destinations",
-        "  # Newsletters land with the support docs.",
-        entries,
+        "  # Weekly newsletter from marketing",
+        `  news@example.com: ${news}   # weekly digest, owned by Ana`,
+        "",
+        "  # Support inbox",
+        "  support@example.com: /docs/support/",
+        ...added,
+        "#  old-feed@example.com: /policies/",
         "  # Add feeds above.",
         "",
         "# Generated files.",
@@ -406,39 +436,57 @@ describe("Placement.confirm", () => {
         "  - build",
         "entries:",
         "  - docs/",
+        "  - policies/",
       );
-    const root = await supportRepo(before("  newsletter: /docs/support/"));
+    const root = await supportRepo(before("/docs/"));
     const placement = new Placement(root);
 
-    await placement.confirm("2024", "/policies/refunds.md");
-    expect(await rootText(root)).toBe(before('  "2024": /policies/refunds.md\n  newsletter: /docs/support/'));
+    await placement.confirm("alerts@example.com", "/policies/");
+    expect(await rootText(root)).toBe(before("/docs/", ["  alerts@example.com: /policies/"]));
 
-    await placement.confirm("newsletter", "/policies");
-    expect(await rootText(root)).toBe(before('  "2024": /policies/refunds.md\n  newsletter: /policies/'));
+    await placement.confirm("news@example.com", "/docs/support/read me.md");
+    expect(await rootText(root)).toBe(before('"/docs/support/read me.md"', ["  alerts@example.com: /policies/"]));
+  });
+
+  test("keeps the comments above each entry when another source is added", async () => {
+    const block = [
+      "sources:",
+      "  # Weekly newsletter from marketing",
+      "  news@example.com: /docs/",
+      "  # Support inbox",
+      "  support@example.com: /docs/support/",
+    ];
+    const root = await supportRepo(lines(...block, ROOT.trimEnd()));
+
+    await new Placement(root).confirm("alerts@example.com", "/policies/");
+
+    expect(await rootText(root)).toBe(lines(...block, "  alerts@example.com: /policies/", ROOT.trimEnd()));
+  });
+
+  test("keeps a quoted key, spacing and comment on the line it changes", async () => {
+    const root = await supportRepo(`${ROOT}sources:\n  "news":    /docs/ # digest\n  'other': '/policies/'\n`);
+    const placement = new Placement(root);
+
+    await placement.confirm("news", "/policies/");
+    await placement.confirm("other", "/docs/support/read me.md");
+
+    expect(await rootText(root)).toBe(
+      `${ROOT}sources:\n  "news":    /policies/ # digest\n  'other': "/docs/support/read me.md"\n`,
+    );
   });
 
   test("ends the block at the next top-level key, not at a comment in the first column", async () => {
-    const root = await supportRepo(
-      lines(
-        "sources:",
-        "  news@example.com: /docs/",
-        "#  old-feed@example.com: /policies/",
-        "  support@example.com: /docs/support/",
-        ROOT.trimEnd(),
-      ),
-    );
+    const block = [
+      "sources:",
+      "  news@example.com: /docs/",
+      "#  old-feed@example.com: /policies/",
+      "  support@example.com: /docs/support/",
+    ];
+    const root = await supportRepo(lines(...block, ROOT.trimEnd()));
 
     await new Placement(root).confirm("slack", "/docs/support/");
 
-    expect(await rootText(root)).toBe(
-      lines(
-        "sources:",
-        "  news@example.com: /docs/",
-        "  slack: /docs/support/",
-        "  support@example.com: /docs/support/",
-        ROOT.trimEnd(),
-      ),
-    );
+    expect(await rootText(root)).toBe(lines(...block, "  slack: /docs/support/", ROOT.trimEnd()));
     expect(((await new Loader(root).load()).records.get("/") as RootRecord).sources).toEqual({
       "news@example.com": "/docs/",
       slack: "/docs/support/",
@@ -446,15 +494,20 @@ describe("Placement.confirm", () => {
     });
   });
 
-  test("fills an empty sources placeholder and a quoted sources key", async () => {
-    const placeholder = await supportRepo(`sources:\n${ROOT}`);
-    const quoted = await supportRepo(`'sources': # remembered\n  other: /policies/\n${ROOT}`);
+  test("fills an empty sources placeholder and follows a quoted key and the block's indentation", async () => {
+    const cases: [string, string][] = [
+      [`sources:\n${ROOT}`, `sources:\n  newsletter: /docs/\n${ROOT}`],
+      [`sources: # none yet\n  # id: destination\n${ROOT}`, `sources: # none yet\n  newsletter: /docs/\n  # id: destination\n${ROOT}`],
+      [`'sources': # remembered\n  other: /policies/\n${ROOT}`, `'sources': # remembered\n  other: /policies/\n  newsletter: /docs/\n${ROOT}`],
+      [`sources:\n    other: /policies/\n${ROOT}`, `sources:\n    other: /policies/\n    newsletter: /docs/\n${ROOT}`],
+    ];
+    for (const [before, after] of cases) {
+      const root = await supportRepo(before);
 
-    await new Placement(placeholder).confirm("newsletter", "/docs/");
-    await new Placement(quoted).confirm("newsletter", "/docs/");
+      await new Placement(root).confirm("newsletter", "/docs/");
 
-    expect(await rootText(placeholder)).toBe(`sources:\n  newsletter: /docs/\n${ROOT}`);
-    expect(await rootText(quoted)).toBe(`'sources': # remembered\n  newsletter: /docs/\n  other: /policies/\n${ROOT}`);
+      expect(await rootText(root)).toBe(after);
+    }
   });
 
   test("quotes ids and paths that YAML would not read back as the same string", async () => {
@@ -466,7 +519,7 @@ describe("Placement.confirm", () => {
     await placement.confirm("news@example.com", "/");
 
     expect(await rootText(root)).toBe(
-      `${ROOT}sources:\n  "chat: #support": /docs/support/\n  news@example.com: /\n  "yes": "/docs/support/read me.md"\n`,
+      `${ROOT}sources:\n  "yes": "/docs/support/read me.md"\n  "chat: #support": /docs/support/\n  news@example.com: /\n`,
     );
     const record = (await new Loader(root).load()).records.get("/") as RootRecord;
     expect(record.sources).toEqual({
@@ -486,18 +539,24 @@ describe("Placement.confirm", () => {
     expect(await rootText(root)).toBe(text);
   });
 
-  test("keeps CRLF line endings, a byte order mark and a missing final newline", async () => {
-    const crlf = await fixture({ ".contextrie": "\uFEFFpurpose: Root.\r\nentries: []\r\n" });
-    const bare = await fixture({ ".contextrie": "purpose: Root.\nentries: []" });
-    const crlfLast = await fixture({ ".contextrie": "purpose: Root.\r\nentries: []\r\nsources:\r\n  a: /" });
-    const crlfKey = await fixture({ ".contextrie": "purpose: Root.\r\nentries: []\r\nsources:" });
+  test("ends a new line like the line it follows and keeps a byte order mark and a missing final newline", async () => {
+    const cases: [string, string][] = [
+      ["\uFEFFpurpose: Root.\r\nentries: []\r\n", "\uFEFFpurpose: Root.\r\nentries: []\r\nsources:\r\n  s: /\r\n"],
+      ["purpose: Root.\nentries: []", "purpose: Root.\nentries: []\nsources:\n  s: /"],
+      ["purpose: Root.\r\nentries: []\r\nsources:\r\n  a: /", "purpose: Root.\r\nentries: []\r\nsources:\r\n  a: /\r\n  s: /"],
+      ["purpose: Root.\r\nentries: []\r\nsources:", "purpose: Root.\r\nentries: []\r\nsources:\r\n  s: /"],
+      // Mixed endings: only the inserted line gets one, copied from the line before it.
+      ["purpose: Root.\r\nentries: []\nsources:\n  a: /\n", "purpose: Root.\r\nentries: []\nsources:\n  a: /\n  s: /\n"],
+      ["purpose: Root.\nentries: []\nsources:\n  a: /\r\n", "purpose: Root.\nentries: []\nsources:\n  a: /\r\n  s: /\r\n"],
+      ["purpose: Root.\nsources:\r\n  s: /old/\r\nentries: []\n", "purpose: Root.\nsources:\r\n  s: /\r\nentries: []\n"],
+    ];
+    for (const [before, after] of cases) {
+      const root = await fixture({ ".contextrie": before });
 
-    for (const root of [crlf, bare, crlfLast, crlfKey]) await new Placement(root).confirm("s", "/");
+      await new Placement(root).confirm("s", "/");
 
-    expect(await rootText(crlf)).toBe("\uFEFFpurpose: Root.\r\nentries: []\r\nsources:\r\n  s: /\r\n");
-    expect(await rootText(bare)).toBe("purpose: Root.\nentries: []\nsources:\n  s: /\n");
-    expect(await rootText(crlfLast)).toBe("purpose: Root.\r\nentries: []\r\nsources:\r\n  a: /\r\n  s: /");
-    expect(await rootText(crlfKey)).toBe("purpose: Root.\r\nentries: []\r\nsources:\r\n  s: /");
+      expect(await rootText(root)).toBe(after);
+    }
   });
 
   test("replaces the root record through a temporary file and keeps its mode", async () => {
@@ -510,7 +569,29 @@ describe("Placement.confirm", () => {
     expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
-  // Root can write anywhere, so the permission fixture only works for other users.
+  test("writes through a symbolic link to the root record's target", async () => {
+    const root = await supportRepo();
+    await writeFile(join(root, "shared.yaml"), ROOT);
+    await rm(join(root, ".contextrie"));
+    await symlink("shared.yaml", join(root, ".contextrie"));
+
+    await new Placement(root).confirm("newsletter", "/docs/");
+
+    expect((await lstat(join(root, ".contextrie"))).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(root, "shared.yaml"), "utf8")).toBe(`${ROOT}sources:\n  newsletter: /docs/\n`);
+    expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  // Root can write anywhere, so the permission fixtures only work for other users.
+  test.skipIf(process.getuid?.() === 0)("refuses a root record that is not writable", async () => {
+    const root = await supportRepo();
+    await chmod(join(root, ".contextrie"), 0o444);
+
+    await expect(new Placement(root).confirm("newsletter", "/docs/")).rejects.toThrow("EACCES");
+
+    expect(await rootText(root)).toBe(ROOT);
+  });
+
   test.skipIf(process.getuid?.() === 0)("leaves the root record and no temporary file when writing fails", async () => {
     const root = await supportRepo();
     await chmod(root, 0o555);
@@ -547,10 +628,10 @@ describe("Placement.confirm", () => {
   });
 
   test("refuses a root record it cannot update safely and leaves it unchanged", async () => {
-    const unsafe =
-      "Cannot update the sources setting in /.contextrie without changing the rest of the record; edit it by hand";
     const notStrings = "Cannot remember the destination: sources in /.contextrie must map source ids to path strings";
     const blockStyle = 'Cannot update sources in /.contextrie: write it in block style, with only a comment after "sources:"';
+    const oneLine =
+      'Cannot update sources in /.contextrie: write each source as one "id: destination" line at the same indentation';
     const repeats = (what: string) =>
       `Cannot remember the destination: /.contextrie repeats ${what}, and YAML keeps only the last`;
     const cases: [string, string][] = [
@@ -559,6 +640,10 @@ describe("Placement.confirm", () => {
       [`${ROOT}sources: {other: /docs/}\n`, blockStyle],
       [`${ROOT}sources: {\n  other: /docs/\n}\n`, blockStyle],
       [`${ROOT}sources: ~\n`, blockStyle],
+      [`${ROOT}sources:\n  other: >\n    /docs/\n`, oneLine],
+      [`${ROOT}sources:\n  other:\n    /docs/\n`, oneLine],
+      [`${ROOT}sources:\n  other: /docs/\n    support/\n`, oneLine],
+      [`${ROOT}sources:\n  other: "/docs/\n    support/"\n`, oneLine],
       [`${ROOT}ignore: []\nignore: [build]\n`, repeats('the key "ignore"')],
       [`${ROOT}sources:\n  other: /docs/\n  other: /policies/\n`, repeats('the source "other"')],
       [`${ROOT}sources:\n  "2024": /docs/\n  2024: /policies/\n`, repeats('the source "2024"')],
@@ -566,8 +651,6 @@ describe("Placement.confirm", () => {
         "{purpose: Demo repository., entries: [docs/], sources: {other: /docs/}}\n",
         "Cannot locate the sources setting in /.contextrie to update it; edit it by hand",
       ],
-      // Rewriting the entries drops the redefined anchor, so the alias would resolve to /policies/ instead.
-      [`base: &dest /policies/\n${ROOT}sources:\n  other: &dest /docs/\nalias: *dest\n`, unsafe],
     ];
     for (const [text, message] of cases) {
       const root = await supportRepo(text);
@@ -575,6 +658,17 @@ describe("Placement.confirm", () => {
       await expect(new Placement(root).confirm("newsletter", "/docs/")).rejects.toThrow(message);
       expect(await rootText(root)).toBe(text);
     }
+  });
+
+  test("refuses an edit that would change other values", async () => {
+    // Replacing the entry's value drops the redefined anchor, so the alias would resolve to /docs/ instead.
+    const text = `base: &dest /docs/\n${ROOT}sources:\n  other: &dest /policies/\nalias: *dest\n`;
+    const root = await supportRepo(text);
+
+    await expect(new Placement(root).confirm("other", "/docs/support/")).rejects.toThrow(
+      "Cannot update the sources setting in /.contextrie without changing the rest of the record; edit it by hand",
+    );
+    expect(await rootText(root)).toBe(text);
   });
 
   test("refuses an id that YAML cannot read back", async () => {

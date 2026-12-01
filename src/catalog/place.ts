@@ -1,5 +1,6 @@
 import { YAML } from "bun";
-import { chmod, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolveRepoPath } from "../loader/index.ts";
 import type { DirectoryPath, LoadResult } from "../loader/types.ts";
 import { Search } from "../search/index.ts";
@@ -22,6 +23,8 @@ const STOP_WORDS = new Set([
 
 /** A mapping key at the start of a line: a quoted or plain scalar (where `#` starts a comment only after a space), then `:`. */
 const KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s#"'-]|-(?=\S))(?:[^#]|(?<=\S)#)*?)[ \t]*:(?=[ \t]|$)/;
+/** After an entry's key and `:`: the spacing, a single-line quoted or plain value, and the trailing spacing and comment. */
+const ENTRY_VALUE = /^([ \t]+)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#"'](?:[^#]|(?<=\S)#)*?)([ \t]*(?:#.*)?)$/;
 const BLANK_OR_COMMENT = /^[ \t]*(?:#.*)?$/;
 
 type RecordReason = Extract<Reason, { source: "purpose" | "description" | "term" }>;
@@ -38,11 +41,11 @@ const isRecordText = (reason: Reason): reason is RecordReason =>
   reason.source === "purpose" || reason.source === "description" || reason.source === "term";
 
 /**
- * The distinct runs of letters, combining marks and digits of the NFC-normalized text, in their own spelling and text order,
- * that are at least three code points long and not stop words.
+ * The distinct runs of letters, combining marks, digits and zero-width (non-)joiners of the NFC-normalized text, in their
+ * own spelling and text order, that are at least three code points long and not stop words.
  */
 const searchableSpellings = (text: string): string[] =>
-  [...new Set(text.normalize("NFC").match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])].filter(
+  [...new Set(text.normalize("NFC").match(/[\p{L}\p{M}\p{N}\u200C\u200D]+/gu) ?? [])].filter(
     (run) => [...run].length >= MIN_WORD_LENGTH && !STOP_WORDS.has(run.toLowerCase()),
   );
 
@@ -105,11 +108,16 @@ const scalar = (value: string): string =>
 /** The text's lines without their line breaks. */
 const linesOf = (text: string): string[] => text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 
+const indentOf = (line: string): string => line.slice(0, line.length - line.trimStart().length);
+
+/** A key token without its quotes. */
+const keyName = (token: string): string =>
+  token.startsWith('"') || token.startsWith("'") ? String(YAML.parse(token)) : token;
+
 /** The key a line starts with, unquoted; undefined when the line does not start with a key. */
 const keyOfLine = (line: string): string | undefined => {
   const token = KEY_LINE.exec(line)?.[1];
-  if (token === undefined) return undefined;
-  return token.startsWith('"') || token.startsWith("'") ? String(YAML.parse(token)) : token;
+  return token === undefined ? undefined : keyName(token);
 };
 
 /**
@@ -122,7 +130,7 @@ const repeatedKey = (lines: string[]): string | undefined => {
   let entries: { indent: number; ids: Set<string> } | undefined;
   for (const line of lines) {
     if (BLANK_OR_COMMENT.test(line)) continue;
-    const indent = line.length - line.trimStart().length;
+    const indent = indentOf(line).length;
     if (indent === 0) {
       const name = keyOfLine(line);
       inSources = name === "sources";
@@ -142,27 +150,48 @@ const repeatedKey = (lines: string[]): string | undefined => {
 };
 
 /**
- * Write `sources` into a record's text as one `id: destination` line per source, sorted by id, leaving every other line
- * as it was. An existing block-style setting keeps its key line, with any comment, and the comments and blank lines
- * right after it and before the next top-level line; its entries, and comments between them, are replaced. The block
- * ends at the next line that starts in the first column and is neither blank nor a comment. Without the setting
- * (`present` false), a block is appended. Throws when the setting cannot be located or is not in block style.
+ * Split a `sources` entry line at `indent` into its id and the text around its value; undefined unless the line is one
+ * `id: value` pair with a single-line value and at most a trailing comment.
  */
-const withSources = (text: string, sources: Record<string, string>, present: boolean): string => {
+const entryParts = (line: string, indent: string): { id: string; head: string; tail: string } | undefined => {
+  if (indentOf(line) !== indent) return undefined;
+  const rest = line.slice(indent.length);
+  const key = KEY_LINE.exec(rest);
+  const value = key && ENTRY_VALUE.exec(rest.slice(key[0].length));
+  if (!key?.[1] || !value) return undefined;
+  return { id: keyName(key[1]), head: `${indent}${key[0]}${value[1]}`, tail: value[3] ?? "" };
+};
+
+/**
+ * Insert lines after `lines[index]` of a text split on "\n", ending each like that line. When that line is the last one
+ * and has no line break, it takes the ending of the line before it and the last inserted line gets none.
+ */
+const insertAfter = (lines: string[], index: number, added: string[]): string[] => {
+  const last = index === lines.length - 1;
+  const cr = ((last ? lines[index - 1] : lines[index]) ?? "").endsWith("\r") ? "\r" : "";
+  const ended = added.map((line, position) => (last && position === added.length - 1 ? line : `${line}${cr}`));
+  const kept = last ? [...lines.slice(0, index), `${lines[index]}${cr}`] : lines.slice(0, index + 1);
+  return [...kept, ...ended, ...lines.slice(index + 1)];
+};
+
+/**
+ * Write `source: destination` into a record's text by changing one line and keeping every other line verbatim. An existing
+ * entry for the source gets the new value, keeping its key, spacing and trailing comment. A new source gets one line after
+ * the block's last entry, indented like the entries, or two spaces after the key line when the block has none. Without the
+ * setting (`present` false), a `sources:` block is appended. The block ends before the next line that starts in the first
+ * column and is neither blank nor a comment. Throws when the setting cannot be located or edited one line at a time.
+ */
+const withSource = (text: string, source: string, destination: string, present: boolean): string => {
   const lines = text.split("\n");
   const bare = linesOf(text);
-  const cr = text.includes("\r\n") ? "\r" : "";
-  const entries = Object.entries(sources)
-    .sort(([a], [b]) => compareCodeUnits(a, b))
-    .map(([id, path]) => `  ${scalar(id)}: ${scalar(path)}`);
+  const entry = (indent: string) => `${indent}${scalar(source)}: ${scalar(destination)}`;
   const starts = bare.flatMap((line, index) => (keyOfLine(line) === "sources" ? [index] : []));
   if (starts.length !== (present ? 1 : 0)) {
     throw new Error(`Cannot locate the sources setting in ${ROOT_RECORD} to update it; edit it by hand`);
   }
   const [start] = starts;
   if (start === undefined) {
-    const block = ["sources:", ...entries].map((line) => `${line}${cr}\n`).join("");
-    return `${text}${text.endsWith("\n") ? "" : `${cr}\n`}${block}`;
+    return insertAfter(lines, text.endsWith("\n") ? lines.length - 2 : lines.length - 1, ["sources:", entry("  ")]).join("\n");
   }
 
   const keyLine = bare[start] ?? "";
@@ -170,25 +199,34 @@ const withSources = (text: string, sources: Record<string, string>, present: boo
     throw new Error(`Cannot update sources in ${ROOT_RECORD}: write it in block style, with only a comment after "sources:"`);
   }
   const next = bare.findIndex((line, index) => index > start && /^[^\s#]/.test(line));
-  let end = next === -1 ? lines.length : next;
-  while (end > start + 1 && BLANK_OR_COMMENT.test(bare[end - 1] ?? "")) end -= 1;
-  let first = start + 1;
-  while (first < end && BLANK_OR_COMMENT.test(bare[first] ?? "")) first += 1;
-  // Without a final newline after the block, its last line gets no line break either.
-  const final = end === lines.length;
-  const [head = keyLine, ...body] = [keyLine, ...entries].map((line, index, all) =>
-    final && index === all.length - 1 ? line : `${line}${cr}`,
-  );
-  return [...lines.slice(0, start), head, ...lines.slice(start + 1, first), ...body, ...lines.slice(end)].join("\n");
+  const block = bare.slice(start + 1, next === -1 ? lines.length : next);
+  const entryLines = block.flatMap((line, offset) => (BLANK_OR_COMMENT.test(line) ? [] : [{ index: start + 1 + offset, line }]));
+  const indent = entryLines[0] ? indentOf(entryLines[0].line) : "  ";
+  const entries = entryLines.map(({ index, line }) => ({ index, parts: entryParts(line, indent) }));
+  if (entries.some(({ parts }) => parts === undefined)) {
+    throw new Error(
+      `Cannot update sources in ${ROOT_RECORD}: write each source as one "id: destination" line at the same indentation`,
+    );
+  }
+  const existing = entries.find(({ parts }) => parts?.id === source);
+  if (!existing?.parts) return insertAfter(lines, entries.at(-1)?.index ?? start, [entry(indent)]).join("\n");
+  const { head, tail } = existing.parts;
+  const cr = lines[existing.index]?.endsWith("\r") ? "\r" : "";
+  return lines.map((line, index) => (index === existing.index ? `${head}${scalar(destination)}${tail}${cr}` : line)).join("\n");
 };
 
-/** Replace a file through a temporary file in its directory, keeping its mode, so a failed write never truncates it. */
+/**
+ * Replace a file, following a symbolic link to its target, through a temporary file beside the target that gets the
+ * target's mode, so a failed write never truncates it. Refuses a target that is not writable.
+ */
 const replaceFile = async (path: string, text: string): Promise<void> => {
-  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  const target = await realpath(path);
+  await access(target, constants.W_OK);
+  const temporary = `${target}.${crypto.randomUUID()}.tmp`;
   try {
     await writeFile(temporary, text);
-    await chmod(temporary, (await stat(path)).mode & 0o7777);
-    await rename(temporary, path);
+    await chmod(temporary, (await stat(target)).mode & 0o7777);
+    await rename(temporary, target);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
@@ -249,7 +287,7 @@ export class Placement {
   }
 
   /**
-   * Remember `destination` for `source` in the root record's `sources` setting, rewriting only that setting's entries.
+   * Remember `destination` for `source` in the root record's `sources` setting by changing or adding one line.
    * The destination must be a repository-rooted, crawled directory or file. Throws a RangeError for an empty source
    * or an invalid destination, and an Error when the root record is missing or cannot be updated safely.
    */
@@ -268,7 +306,7 @@ export class Placement {
 
     const file = resolveRepoPath(this.search.loader.root, ROOT_RECORD);
     const raw = await readFile(file, "utf8");
-    const bom = raw.startsWith("﻿") ? "﻿" : "";
+    const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
     const text = raw.slice(bom.length);
     const before: unknown = YAML.parse(text);
     if (!isMapping(before)) throw new Error(`Cannot remember the destination: ${ROOT_RECORD} is not a mapping`);
@@ -286,9 +324,9 @@ export class Placement {
       throw new Error(`Cannot remember the destination: ${ROOT_RECORD} repeats ${repeated}, and YAML keeps only the last`);
     }
 
-    // Edit the text so comments and formatting elsewhere survive, then check that only `sources` changed.
+    // Edit one line of the text so every other line survives, then check that only this source changed.
     const next = { ...current, [source]: target };
-    const updated = withSources(text, next, Object.hasOwn(before, "sources"));
+    const updated = withSource(text, source, target, Object.hasOwn(before, "sources"));
     const unsafe = `Cannot update the sources setting in ${ROOT_RECORD} without changing the rest of the record; edit it by hand`;
     let after: unknown;
     try {
