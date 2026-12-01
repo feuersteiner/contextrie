@@ -1,5 +1,5 @@
 import { YAML } from "bun";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolveRepoPath } from "../loader/index.ts";
 import type { DirectoryPath, LoadResult } from "../loader/types.ts";
 import { Search } from "../search/index.ts";
@@ -9,6 +9,7 @@ import type { ConfirmResult, PlaceOptions, PlaceProblem, PlaceResult, Suggestion
 
 const ROOT_RECORD: ReferencePath = "/.contextrie";
 const DEFAULT_LIMIT = 5;
+/** Minimum word length in code points, so that Indic vowel signs and viramas count. */
 const MIN_WORD_LENGTH = 3;
 
 /** Common English function words. Find matches substrings, so these would match most record text ("the" in "other"). */
@@ -19,6 +20,10 @@ const STOP_WORDS = new Set([
   "who", "will", "with", "would", "you", "your",
 ]);
 
+/** A mapping key at the start of a line: a quoted or plain scalar (where `#` starts a comment only after a space), then `:`. */
+const KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s#"'-]|-(?=\S))(?:[^#]|(?<=\S)#)*?)[ \t]*:(?=[ \t]|$)/;
+const BLANK_OR_COMMENT = /^[ \t]*(?:#.*)?$/;
+
 type RecordReason = Extract<Reason, { source: "purpose" | "description" | "term" }>;
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -26,13 +31,19 @@ const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ?
 const isMapping = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isSources = (value: unknown): value is Record<string, string> =>
+  isMapping(value) && Object.values(value).every((path) => typeof path === "string");
+
 const isRecordText = (reason: Reason): reason is RecordReason =>
   reason.source === "purpose" || reason.source === "description" || reason.source === "term";
 
-/** The distinct lowercased runs of letters and digits, at least three characters long and not stop words, in text order. */
-const searchableWords = (text: string): string[] =>
-  [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].filter(
-    (word) => word.length >= MIN_WORD_LENGTH && !STOP_WORDS.has(word),
+/**
+ * The distinct runs of letters, combining marks and digits of the NFC-normalized text, in their own spelling and text order,
+ * that are at least three code points long and not stop words.
+ */
+const searchableSpellings = (text: string): string[] =>
+  [...new Set(text.normalize("NFC").match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])].filter(
+    (run) => [...run].length >= MIN_WORD_LENGTH && !STOP_WORDS.has(run.toLowerCase()),
   );
 
 /** One point per distinct word matched by each record-text source, as find counts them. */
@@ -70,7 +81,8 @@ const crawledDestination = (load: LoadResult, destination: string): ReferencePat
 const rememberedFor = (load: LoadResult, source: string): { suggestion?: Suggestion; problem?: PlaceProblem } => {
   const sources: unknown = (load.records.get("/") as RootRecord | undefined)?.sources;
   const problem = (message: string) => ({ problem: { path: ROOT_RECORD, message } });
-  if (sources === undefined) return {};
+  // An empty `sources:` placeholder parses as null and means no remembered destinations.
+  if (sources === undefined || sources === null) return {};
   if (!isMapping(sources)) return problem("sources must be a mapping from source ids to destinations");
   if (!Object.hasOwn(sources, source)) return {};
   const setting = `sources[${JSON.stringify(source)}]`;
@@ -90,31 +102,98 @@ const rememberedFor = (load: LoadResult, source: string): { suggestion?: Suggest
 const scalar = (value: string): string =>
   /^[\w/][\w./@-]*$/.test(value) && YAML.parse(value) === value ? value : JSON.stringify(value);
 
-/**
- * Replace the top-level `sources:` block of a record's text, or append one, leaving every other line as it was.
- * The block runs from its key line through the indented lines after it and is written with one line per source,
- * sorted by id. Returns undefined when the number of top-level `sources:` lines does not match `present`,
- * whether the parsed record has the setting.
- */
-const withSources = (text: string, sources: Record<string, string>, present: boolean): string | undefined => {
-  const lines = text.split("\n");
-  const starts = lines.flatMap((line, index) => (/^sources[ \t]*:/.test(line) ? [index] : []));
-  if (starts.length !== (present ? 1 : 0)) return undefined;
-  const cr = text.includes("\r\n") ? "\r" : "";
-  const items = Object.entries(sources).sort(([a], [b]) => compareCodeUnits(a, b));
-  const block = ["sources:", ...items.map(([id, path]) => `  ${scalar(id)}: ${scalar(path)}`)].map((line) => `${line}${cr}`);
-  const [start] = starts;
-  if (start === undefined) return `${text}${text.endsWith("\n") ? "" : `${cr}\n`}${block.join("\n")}\n`;
+/** The text's lines without their line breaks. */
+const linesOf = (text: string): string[] => text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 
-  // The block ends before the next line that starts in the first column; blank lines before that line stay outside.
-  const next = lines.findIndex((line, index) => index > start && /^\S/.test(line));
-  let end = next === -1 ? lines.length : next;
-  while (end > start + 1 && lines[end - 1]?.trim() === "") end -= 1;
-  return [...lines.slice(0, start), ...block, ...lines.slice(end)].join("\n");
+/** The key a line starts with, unquoted; undefined when the line does not start with a key. */
+const keyOfLine = (line: string): string | undefined => {
+  const token = KEY_LINE.exec(line)?.[1];
+  if (token === undefined) return undefined;
+  return token.startsWith('"') || token.startsWith("'") ? String(YAML.parse(token)) : token;
 };
 
-const isSources = (value: unknown): value is Record<string, string> =>
-  isMapping(value) && Object.values(value).every((path) => typeof path === "string");
+/**
+ * The first key repeated at the top level or among the entries of a block-style `sources`, found line by line
+ * because Bun.YAML keeps the last of repeated keys without an error. Comments and blank lines are skipped.
+ */
+const repeatedKey = (lines: string[]): string | undefined => {
+  const topLevel = new Set<string>();
+  let inSources = false;
+  let entries: { indent: number; ids: Set<string> } | undefined;
+  for (const line of lines) {
+    if (BLANK_OR_COMMENT.test(line)) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      const name = keyOfLine(line);
+      inSources = name === "sources";
+      entries = undefined;
+      if (name === undefined) continue;
+      if (topLevel.has(name)) return `the key ${JSON.stringify(name)}`;
+      topLevel.add(name);
+    } else if (inSources) {
+      entries ??= { indent, ids: new Set() };
+      const id = indent === entries.indent ? keyOfLine(line.trimStart()) : undefined;
+      if (id === undefined) continue;
+      if (entries.ids.has(id)) return `the source ${JSON.stringify(id)}`;
+      entries.ids.add(id);
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Write `sources` into a record's text as one `id: destination` line per source, sorted by id, leaving every other line
+ * as it was. An existing block-style setting keeps its key line, with any comment, and the comments and blank lines
+ * right after it and before the next top-level line; its entries, and comments between them, are replaced. The block
+ * ends at the next line that starts in the first column and is neither blank nor a comment. Without the setting
+ * (`present` false), a block is appended. Throws when the setting cannot be located or is not in block style.
+ */
+const withSources = (text: string, sources: Record<string, string>, present: boolean): string => {
+  const lines = text.split("\n");
+  const bare = linesOf(text);
+  const cr = text.includes("\r\n") ? "\r" : "";
+  const entries = Object.entries(sources)
+    .sort(([a], [b]) => compareCodeUnits(a, b))
+    .map(([id, path]) => `  ${scalar(id)}: ${scalar(path)}`);
+  const starts = bare.flatMap((line, index) => (keyOfLine(line) === "sources" ? [index] : []));
+  if (starts.length !== (present ? 1 : 0)) {
+    throw new Error(`Cannot locate the sources setting in ${ROOT_RECORD} to update it; edit it by hand`);
+  }
+  const [start] = starts;
+  if (start === undefined) {
+    const block = ["sources:", ...entries].map((line) => `${line}${cr}\n`).join("");
+    return `${text}${text.endsWith("\n") ? "" : `${cr}\n`}${block}`;
+  }
+
+  const keyLine = bare[start] ?? "";
+  if (!BLANK_OR_COMMENT.test(keyLine.slice(KEY_LINE.exec(keyLine)?.[0].length))) {
+    throw new Error(`Cannot update sources in ${ROOT_RECORD}: write it in block style, with only a comment after "sources:"`);
+  }
+  const next = bare.findIndex((line, index) => index > start && /^[^\s#]/.test(line));
+  let end = next === -1 ? lines.length : next;
+  while (end > start + 1 && BLANK_OR_COMMENT.test(bare[end - 1] ?? "")) end -= 1;
+  let first = start + 1;
+  while (first < end && BLANK_OR_COMMENT.test(bare[first] ?? "")) first += 1;
+  // Without a final newline after the block, its last line gets no line break either.
+  const final = end === lines.length;
+  const [head = keyLine, ...body] = [keyLine, ...entries].map((line, index, all) =>
+    final && index === all.length - 1 ? line : `${line}${cr}`,
+  );
+  return [...lines.slice(0, start), head, ...lines.slice(start + 1, first), ...body, ...lines.slice(end)].join("\n");
+};
+
+/** Replace a file through a temporary file in its directory, keeping its mode, so a failed write never truncates it. */
+const replaceFile = async (path: string, text: string): Promise<void> => {
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, text);
+    await chmod(temporary, (await stat(path)).mode & 0o7777);
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+};
 
 /** Suggests where incoming information belongs and remembers confirmed destinations of recurring sources. */
 export class Placement {
@@ -133,11 +212,13 @@ export class Placement {
     const { source, limit = DEFAULT_LIMIT } = options;
     if (source === "") throw new RangeError("The source id is empty");
     if (!Number.isInteger(limit) || limit < 0) throw new RangeError(`limit must be a non-negative integer, got ${limit}`);
-    const words = searchableWords(text);
+    const spellings = searchableSpellings(text);
+    const words = [...new Set(spellings.map((spelling) => spelling.toLowerCase()))];
 
     // Placement ranks find's candidates by record text alone, so it needs all of them, without passages.
-    const found = words.length
-      ? await this.search.find(words.join(" "), { limit: Number.MAX_SAFE_INTEGER, passages: 0 })
+    // Find lowercases the words itself and also matches each spelling as written.
+    const found = spellings.length
+      ? await this.search.find(spellings.join(" "), { limit: Number.MAX_SAFE_INTEGER, passages: 0 })
       : undefined;
     const ranked = (found?.candidates ?? []).flatMap((candidate): Suggestion[] => {
       const reasons = candidate.reasons.filter(isRecordText);
@@ -168,7 +249,7 @@ export class Placement {
   }
 
   /**
-   * Remember `destination` for `source` in the root record's `sources` setting, rewriting only that setting's block.
+   * Remember `destination` for `source` in the root record's `sources` setting, rewriting only that setting's entries.
    * The destination must be a repository-rooted, crawled directory or file. Throws a RangeError for an empty source
    * or an invalid destination, and an Error when the root record is missing or cannot be updated safely.
    */
@@ -187,23 +268,28 @@ export class Placement {
 
     const file = resolveRepoPath(this.search.loader.root, ROOT_RECORD);
     const raw = await readFile(file, "utf8");
-    const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const bom = raw.startsWith("﻿") ? "﻿" : "";
     const text = raw.slice(bom.length);
     const before: unknown = YAML.parse(text);
     if (!isMapping(before)) throw new Error(`Cannot remember the destination: ${ROOT_RECORD} is not a mapping`);
-    const { sources, ...rest } = before;
-    if (sources !== undefined && !isSources(sources)) {
+    // An empty `sources:` placeholder parses as null and is filled like an empty mapping.
+    const { sources = null, ...rest } = before;
+    const current = sources ?? {};
+    if (!isSources(current)) {
       throw new Error(`Cannot remember the destination: sources in ${ROOT_RECORD} must map source ids to path strings`);
     }
-    if (sources && Object.hasOwn(sources, source) && sources[source] === target) {
+    if (Object.hasOwn(current, source) && current[source] === target) {
       return { source, destination: target, changed: false, diagnostics: load.diagnostics };
+    }
+    const repeated = repeatedKey(linesOf(text));
+    if (repeated) {
+      throw new Error(`Cannot remember the destination: ${ROOT_RECORD} repeats ${repeated}, and YAML keeps only the last`);
     }
 
     // Edit the text so comments and formatting elsewhere survive, then check that only `sources` changed.
-    const next = { ...sources, [source]: target };
+    const next = { ...current, [source]: target };
+    const updated = withSources(text, next, Object.hasOwn(before, "sources"));
     const unsafe = `Cannot update the sources setting in ${ROOT_RECORD} without changing the rest of the record; edit it by hand`;
-    const updated = withSources(text, next, sources !== undefined);
-    if (updated === undefined) throw new Error(unsafe);
     let after: unknown;
     try {
       after = YAML.parse(updated);
@@ -212,8 +298,11 @@ export class Placement {
     }
     if (!isMapping(after)) throw new Error(unsafe);
     const { sources: written, ...kept } = after;
-    if (!Bun.deepEquals(written, next) || !Bun.deepEquals(kept, rest)) throw new Error(unsafe);
-    await writeFile(file, `${bom}${updated}`);
+    // Repeated keys parse without an error, so they are looked for in the text as well.
+    if (!Bun.deepEquals(written, next) || !Bun.deepEquals(kept, rest) || repeatedKey(linesOf(updated))) {
+      throw new Error(unsafe);
+    }
+    await replaceFile(file, `${bom}${updated}`);
     return { source, destination: target, changed: true, diagnostics: load.diagnostics };
   }
 }
