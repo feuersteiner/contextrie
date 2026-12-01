@@ -34,6 +34,12 @@ export interface ValidationResult {
   findings: ValidationFinding[];
 }
 
+/** A well-formed reference path at position `index` in its `references` list. */
+export interface ReferenceTarget {
+  index: number;
+  path: ReferencePath;
+}
+
 /** An entry with a valid child name, at position `index` in its record's `entries`. */
 export interface ChildEntry {
   index: number;
@@ -41,20 +47,16 @@ export interface ChildEntry {
   name: string;
   /** Repository-rooted path; a directory pointer ends in `/`. */
   path: ReferencePath;
-}
-
-/** The well-formed reference paths of one owner, each with its position in the `references` list. */
-export interface ReferenceList {
-  /** The entry that holds the references, or the record's directory for top-level references. */
-  owner: ReferencePath;
-  targets: { index: number; path: ReferencePath }[];
+  /** The well-formed references of a file entry's metadata, in order. */
+  references: ReferenceTarget[];
 }
 
 /** What the schema walk of one record yields for the duplicate, target and cycle checks. */
 export interface RecordShape {
   findings: ValidationFinding[];
+  /** The well-formed top-level references, in order. */
+  references: ReferenceTarget[];
   children: ChildEntry[];
-  references: ReferenceList[];
 }
 
 export type TargetKind = "file" | "directory" | "missing";
@@ -62,5 +64,11 @@ export type TargetKind = "file" | "directory" | "missing";
 /** Reports one problem at a fixed path while walking a record. */
 export type Report = (message: string) => void;
 
-/** Reference edges by owner, with the record that declares them. */
-export type ReferenceGraph = Map<ReferencePath, { record: DirectoryPath; targets: Set<ReferencePath> }>;
+/**
+ * Reference edges from each owner that has references: a directory, through its record's top-level references,
+ * or a file entry.
+ */
+export type ReferenceGraph = Map<ReferencePath, Set<ReferencePath>>;
+
+/** A cycle of paths that starts and ends at the same path. */
+export type Cycle = [ReferencePath, ...ReferencePath[]];

@@ -115,14 +115,16 @@ Finding kinds:
   - A target inside an ignored path passes when it exists.
 - `cycle`: references form a loop, including a self-reference.
   - Graph nodes are entry paths. A file's references come from its entry, and a directory's references come from the top level of its own record.
-  - Each elementary cycle is reported once. It starts and ends at its smallest path in UTF-16 code unit order, for example `/docs/support/refunds.md → /policies/refunds.md → /docs/support/refunds.md`.
+  - Every self-reference is reported as its own cycle, such as `/a.md → /a.md`.
+  - Each strongly connected component of two or more paths gets one cycle: the shortest cycle through the component's smallest path in UTF-16 code unit order, found by breadth-first search over sorted references. For example: `/docs/support/refunds.md → /policies/refunds.md → /docs/support/refunds.md`.
+  - The output therefore stays linear in the size of the reference graph, however tangled it is. A component can hold more cycles than the one reported, so fixing that cycle may reveal another in the same component on the next run.
   - The finding's `record` is the one that declares the cycle's first reference. Malformed references are left out of the graph.
 
 Findings come in a fixed order:
 
 1. Loader diagnostics.
-2. Each record, in crawl order. Within a record, its `schema`, `duplicate-entry`, `duplicate-reference` and `missing-target` findings appear in that order, and each group follows document order.
-3. Cycles, ordered by their smallest path and then by successor paths.
+2. Each record, in crawl order. A record's findings are grouped by kind: `schema`, then `duplicate-entry`, `duplicate-reference` and `missing-target`. Within each group, record-level problems come first, then entries in entry order, and an entry's own problem comes before problems with its references. Record-level `schema` problems follow a fixed order rather than the file's key order: unknown and misplaced keys in key order, then `purpose`, `terms`, `references` and `mirror`.
+3. Cycles, ordered by their first path, then by length, so a self-reference comes before its component's longer cycle.
 
 Cycles are fatal. Every finding fails validation, and there are no warnings. Cycles add two rules: they are always checked and reported whatever else is wrong, and features that follow references cannot rely on the reference graph until every cycle is fixed.
 

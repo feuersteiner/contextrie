@@ -391,11 +391,11 @@ describe("Validate.validate", () => {
     });
 
     expect(result.findings).toEqual([
+      finding("missing-target", "/", "/", "reference /nowhere/ does not exist"),
       finding("missing-target", "/", "/gone.md", "entry /gone.md does not exist"),
       finding("missing-target", "/", "/lost/", "entry /lost/ does not exist"),
       finding("missing-target", "/", "/docs", 'entry /docs is a directory; add a trailing "/"'),
       finding("missing-target", "/", "/README.md/", 'entry /README.md/ is a file, not a directory; remove the trailing "/"'),
-      finding("missing-target", "/", "/", "reference /nowhere/ does not exist"),
       finding("missing-target", "/", "/guide.md", "reference /policies/refunds.md does not exist"),
       finding(
         "missing-target",
@@ -545,7 +545,7 @@ describe("Validate.validate", () => {
       expect(result.findings).toEqual([cycle("/", "/a.md", "/docs/", "/docs/b.md", "/a.md")]);
     });
 
-    test("reports every distinct cycle once, in a repeatable order", async () => {
+    test("reports one shortest cycle per strongly connected component, in a repeatable order", async () => {
       const files = {
         ".contextrie": lines(
           "purpose: Root.",
@@ -576,12 +576,80 @@ describe("Validate.validate", () => {
       const first = await validate(files);
       const second = await validate(files);
 
-      expect(first.findings).toEqual([
-        cycle("/", "/a.md", "/b.md", "/c.md", "/a.md"),
-        cycle("/", "/a.md", "/c.md", "/a.md"),
-        cycle("/", "/d.md", "/e.md", "/d.md"),
-      ]);
+      // a, b and c form one component, whose shortest cycle through a skips b; d and e form a second one.
+      expect(first.findings).toEqual([cycle("/", "/a.md", "/c.md", "/a.md"), cycle("/", "/d.md", "/e.md", "/d.md")]);
       expect(second).toEqual(first);
+    });
+
+    test("reports every self-reference, including those inside a larger component", async () => {
+      const result = await validate({
+        ".contextrie": lines(
+          "purpose: Root.",
+          "entries:",
+          "  - a.md:",
+          "      description: A.",
+          "      references: [{path: /a.md}, {path: /b.md}]",
+          "  - b.md:",
+          "      description: B.",
+          "      references: [{path: /a.md}, {path: /b.md}]",
+          "  - c.md:",
+          "      description: C.",
+          "      references: [{path: /c.md}]",
+        ),
+        "a.md": "",
+        "b.md": "",
+        "c.md": "",
+      });
+
+      expect(result.findings).toEqual([
+        cycle("/", "/a.md", "/a.md"),
+        cycle("/", "/a.md", "/b.md", "/a.md"),
+        cycle("/", "/b.md", "/b.md"),
+        cycle("/", "/c.md", "/c.md"),
+      ]);
+    });
+
+    test("reports a single cycle for files that all cite each other", async () => {
+      const names = Array.from({ length: 30 }, (_, index) => `f${String(index).padStart(2, "0")}.md`);
+      const files: Record<string, string> = {
+        ".contextrie": lines(
+          "purpose: Root.",
+          "entries:",
+          ...names.flatMap((name) => [
+            `  - ${name}:`,
+            "      description: Cites every other file.",
+            `      references: [${names
+              .filter((other) => other !== name)
+              .map((other) => `{path: /${other}}`)
+              .join(", ")}]`,
+          ]),
+        ),
+      };
+      for (const name of names) files[name] = "";
+
+      const result = await validate(files);
+
+      expect(result.findings).toEqual([cycle("/", "/f00.md", "/f01.md", "/f00.md")]);
+    });
+
+    test("reports the full cycle of a 2000-file reference chain closed by one back-reference", async () => {
+      const paths = Array.from({ length: 2000 }, (_, index): ReferencePath => `/n${String(index).padStart(4, "0")}.md`);
+      const files: Record<string, string> = {
+        ".contextrie": lines(
+          "purpose: Root.",
+          "entries:",
+          ...paths.flatMap((path, index) => [
+            `  - ${path.slice(1)}:`,
+            "      description: Cites the next file.",
+            `      references: [{path: ${paths[(index + 1) % paths.length]}}]`,
+          ]),
+        ),
+      };
+      for (const path of paths) files[path.slice(1)] = "";
+
+      const result = await validate(files);
+
+      expect(result.findings).toEqual([cycle("/", "/n0000.md", ...paths.slice(1), "/n0000.md")]);
     });
 
     test("reports nothing for references that converge without a cycle", async () => {
