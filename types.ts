@@ -18,3 +18,4 @@ export type {
   LoadResult,
   EntryItem,
 } from "./src/loader/types.ts";
+export type { MirrorOptions, MirrorChange, MirrorFailure, MirrorResult } from "./src/mirror/types.ts";
