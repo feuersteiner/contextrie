@@ -6,7 +6,9 @@ import type { CliIO, CommandRegistration } from "./types.ts";
  * and is registered with one line, for example:
  *   validate: { summary: "Check records for errors.", load: () => import("./validate.ts") },
  */
-export const commands: Record<string, CommandRegistration> = {};
+export const commands: Record<string, CommandRegistration> = {
+  mirror: { summary: "Refresh generated ## Contextrie sections in mirror files.", load: () => import("./mirror.ts") },
+};
 
 const usage = (registry: Record<string, CommandRegistration>): string => {
   const entries = Object.entries(registry).sort(([a], [b]) => a.localeCompare(b));

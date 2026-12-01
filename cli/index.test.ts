@@ -30,8 +30,11 @@ describe("contextrie CLI", () => {
       expect(code).toBe(0);
       expect(stderr).toBe("");
       expect(stdout).toContain("Usage: contextrie <command> [args]");
-      expect(stdout).toContain("(none yet)");
+      expect(stdout).toMatch(/^ {2}mirror +Refresh generated ## Contextrie sections/m);
     }
+    const empty = capture();
+    expect(await main(["--help"], empty, {})).toBe(0);
+    expect(empty.out.join("")).toContain("(none yet)");
   });
 
   test("no command prints usage to stderr and exits 2", async () => {
