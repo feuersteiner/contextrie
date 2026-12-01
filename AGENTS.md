@@ -19,7 +19,7 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `cli/types.ts`: CLI command and IO types.
 - `**/*.test.ts`: `bun test` files, colocated with the module they cover.
 
-Apart from `src/loader/`, `src/search/` and placement in `src/catalog/`, feature directories still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented. The proposed `sources` setting is root-only too; placement reads it and rewrites only its block.
+Apart from `src/loader/`, `src/search/` and placement in `src/catalog/`, feature directories still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented. The proposed `sources` setting is root-only too; placement reads it and rewrites only its entries.
 
 Add a CLI command as `cli/<command>.ts` exporting `run(args, io)`, which returns the exit code, and register it with one line in the `commands` object in `cli/index.ts`. Exit 0 on success, 1 on failure and 2 on a usage error.
 

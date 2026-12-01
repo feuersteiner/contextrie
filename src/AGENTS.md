@@ -4,7 +4,7 @@
 - `types.ts`: public type-only exports from `src/types.ts` and feature `types.ts` modules.
 - `src/types.ts`: dependency-free shared types for the documented record format.
 - `src/index.ts`: the `Contextrie` main class; not a barrel.
-- `src/catalog/`: incoming placement, descriptions and record maintenance, and assessing change impacts. Each part lives in its own module with its own command class, exported through `index.ts`: `place.ts` holds `Placement`, which ranks destinations from `Search` record-text reasons and edits only the root record's `sources` block, checking that nothing else changed.
+- `src/catalog/`: incoming placement, descriptions and record maintenance, and assessing change impacts. Each part lives in its own module with its own command class, exported through `index.ts`: `place.ts` holds `Placement`, which ranks destinations from `Search` record-text reasons and rewrites only the entries of the root record's `sources` block through a temporary file, refusing when the edit would change anything else or repeat a key.
 - `src/search/`: the `Search` command ranks paths for a query through record purposes, descriptions, terms, followed references, and file contents (`index.ts`); `grep.ts` holds `grep`, the line search that returns passages and skips non-regular, large, and binary files. Other features import `grep` through `src/search/index.ts`.
 - `src/mirror/`: refresh generated `## Contextrie` sections while preserving handwritten text.
 - `src/validate/`: check record shape, duplicates, missing targets, and cycles.

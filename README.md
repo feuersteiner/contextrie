@@ -143,8 +143,8 @@ The search types `Passage`, `FilePassages`, `SkipReason`, `SkippedFile`, `FileEr
 
 Suggestions:
 
-- The text is reduced to its searchable words: distinct, lowercased runs of letters and digits at least three characters long, without a short list of common English function words such as `the`, `and` and `with`. Find matches words as substrings, so those would match most record text. Text without searchable words is not searched.
-- The words go to find as one query, and only its record-text reasons count. A directory is suggested when its record's purpose or terms, or its entry in the parent record, matched. A file is suggested, with its parent as the `directory`, when its entry's description or terms matched: the text relates to that file, so it can be added there or placed beside it. Reference targets and content matches are not suggested, because they show where a topic is cited or mentioned rather than described.
+- The text is normalized to NFC and reduced to its searchable words: distinct runs of letters, combining marks and digits at least three code points long, without a short list of common English function words such as `the`, `and` and `with`. Combining marks keep Indic vowel signs and viramas, and decomposed accents, inside their words. Counting code points keeps most Devanagari and Tamil words, while two-code-point words such as Hindi `को` are dropped with the short Latin ones. Find matches words as substrings, so the dropped words would match most record text. Scripts written without spaces, such as Chinese or Japanese, give one word per run, which rarely matches. Find does not normalize record text, so records in another normalization form than NFC do not match. Text without searchable words is not searched.
+- The words go to find as one query, in their own spelling, and only its record-text reasons count. A directory is suggested when its record's purpose or terms matched. A file is suggested, with its parent as the `directory`, when its entry's description or terms matched: the text relates to that file, so it can be added there or placed beside it. Reference targets and content matches are not suggested, because they show where a topic is cited or mentioned rather than described. Like find, placement also matches a description or terms written on a directory key in the parent record (`templates/: Replies.`), which the record format does not allow and Validate reports.
 - `score` gives one point per distinct word matched by each of purpose, description and term. Suggestions are sorted by score, highest first, then by path (the file, else the directory) in UTF-16 code unit order, so the same text on the same tree always gives the same list.
 - Each suggestion has `directory`, an optional `file`, `remembered`, `score` and `reasons`: find's purpose, description and term reasons, plus `{ source: "remembered", id }` for a remembered destination.
 - At most 5 suggestions are returned (`limit`, a non-negative integer), and `total` counts them before the limit. An empty source or an invalid limit throws a `RangeError`.
@@ -160,10 +160,11 @@ sources:
 
 - A source id is any non-empty string the caller chooses, such as an address, a channel or a feed URL. A destination is a crawled directory, stored with its trailing `/`, or a crawled file. Only the root record's `sources` is read.
 - `place(text, { source })` lists the source's remembered destination first, marked `remembered: true`, whatever its score. When the destination also matched, its reasons and score are merged into that suggestion instead of listing it twice; otherwise its score is 0. It is suggested even for text without searchable words.
-- A remembered destination that cannot be used is left out and reported in `problems` with the path `/.contextrie`: `sources` is not a mapping, or the destination is not a string, not repository-rooted, missing or ignored.
+- An empty `sources:` placeholder, which YAML reads as null, means no remembered destinations. A remembered destination that cannot be used is left out and reported in `problems` with the path `/.contextrie`: `sources` is not a mapping, or the destination is not a string, not repository-rooted, missing or ignored.
 - `confirmPlacement(source, destination)` checks the destination against the crawl. It must start with `/` and name a crawled directory or file, so missing and ignored paths, `.contextrie` records and paths outside the root throw a `RangeError`. A directory may be given without its trailing slash. It returns `{ source, destination, changed, diagnostics }`.
-- Confirming rewrites only the root record's top-level `sources:` block, with one `id: destination` line per source sorted by id, or appends the block when there is none. Every other byte is kept, including comments, blank lines, CRLF line endings and a byte order mark; comments inside the block are not. Ids and paths that YAML would read differently, such as `yes`, `2024` or text containing `: `, are written as double-quoted JSON strings. Confirming a pair that is already stored writes nothing and returns `changed: false`.
-- Before writing, the edited text is parsed again: if anything other than `sources` would change, or the block cannot be located (a quoted key or a flow mapping), confirming throws and writes nothing. It also throws when the root record is missing or does not load, or when `sources` does not map ids to strings. Load problems elsewhere are returned as `diagnostics` and do not stop the confirmation.
+- Confirming rewrites only the entries of the root record's top-level `sources` block, with one `id: destination` line per source sorted by id, or appends a `sources:` block at the end when there is none. The block starts at the `sources:` key line, quoted or not, and ends before the next line that starts in the first column and is neither blank nor a comment. The key line and any comment on it are kept, as are comment and blank lines right after it and those right before the next top-level line; comments between entries are dropped. Every byte outside the block is kept, including CRLF line endings, a byte order mark and a missing final newline. An empty `sources:` placeholder is filled like an empty mapping. Ids and paths that YAML would read differently, such as `yes`, `2024` or text containing `: `, are written as double-quoted JSON strings. Confirming a pair that is already stored writes nothing and returns `changed: false`.
+- Confirming needs the block style: a value on the key line, such as a flow mapping (`sources: {a: /docs/}`) or `~`, is refused. It also refuses, writing nothing, when the root record is missing or does not load, when `sources` does not map ids to strings, when the `sources` key cannot be found at the start of a line (as in a flow-style record), or when the text repeats a top-level key or a source id, which YAML parsers keep only the last of without an error. Before writing, the edited text is parsed again and scanned for repeated keys; if anything other than `sources` would change, such as an alias to an anchor that the rewrite drops, or the text would not parse, confirming throws and writes nothing. Load problems elsewhere are returned as `diagnostics` and do not stop the confirmation.
+- The new text is written to a temporary file beside the root record, given the record's mode and renamed over it, so a failed write leaves the record intact. Two confirmations running at the same time can still overwrite each other's change.
 - Open questions: the setting's name and shape (a mapping here; a sequence of single-key mappings would match `mirror`), and whether a file may be remembered or only a directory. Validate does not check `sources` yet; like `mirror` and `ignore`, it should accept the setting only in the root record and check its destinations.
 
 The placement types `PlaceOptions`, `PlaceReason`, `Suggestion`, `PlaceProblem`, `PlaceResult`, and `ConfirmResult` are type-only exports from `types.ts`.
@@ -214,7 +215,26 @@ bun cli/index.ts place --confirm /docs/support/templates/ --source support@examp
 
 `contextrie place --confirm <destination> --source <id> [--json]` remembers the destination and prints `Remembered <destination> for source "<id>" in /.contextrie.`, or `<destination> is already remembered for source "<id>".` when nothing changed. `--json` prints the `ConfirmResult`. Load problems elsewhere are reported on stderr.
 
-For the find example above, with an existing `docs/support/templates/` directory described in its parent record as `templates/: Reusable customer replies.`:
+With a root record listing `docs/` and `policies/`, existing `docs/support/refunds.md`, `docs/support/templates/` and `policies/refunds.md`, and these records:
+
+```yaml
+# docs/support/.contextrie
+purpose: Explains company policies to customers.
+entries:
+  - templates/
+  - refunds.md:
+      description: Explains when a customer can request a refund.
+      terms: [reimbursement, money back]
+      references:
+        - path: /policies/refunds.md
+          why: The refund deadline quoted here comes from this policy.
+```
+
+```yaml
+# docs/support/templates/.contextrie
+purpose: Reusable customer replies.
+entries: []
+```
 
 ```text
 $ contextrie place "A customer wants a refund after 60 days."
@@ -225,7 +245,7 @@ $ contextrie place "A customer wants a refund after 60 days."
   purpose: Explains company policies to customers.
 
 /docs/support/templates/ (score 1)
-  description: Reusable customer replies.
+  purpose: Reusable customer replies.
 
 $ contextrie place --confirm /docs/support/templates --source support@example.com
 Remembered /docs/support/templates/ for source "support@example.com" in /.contextrie.
@@ -233,7 +253,7 @@ Remembered /docs/support/templates/ for source "support@example.com" in /.contex
 $ contextrie place "A customer wants a refund after 60 days." --source support@example.com
 /docs/support/templates/ (remembered, score 1)
   remembered for source "support@example.com"
-  description: Reusable customer replies.
+  purpose: Reusable customer replies.
 
 /docs/support/refunds.md (score 2)
   description: Explains when a customer can request a refund.
@@ -242,7 +262,7 @@ $ contextrie place "A customer wants a refund after 60 days." --source support@e
   purpose: Explains company policies to customers.
 ```
 
-Exit status: 0 when a destination is suggested and every record, file and remembered destination could be used, or when a confirmation succeeds, even with load problems elsewhere. 1 when nothing is suggested, a record or file could not be read, the remembered destination cannot be used, the `--file` cannot be read, or the confirmation fails: an invalid destination, a root record that is missing or does not load, or an edit that cannot be made safely. Suggestions are still printed. 2 for a usage error: no text arguments, or only blank ones, without `--file`; text together with `--file`; `--confirm` without `--source` or with text; an option without its value; an empty `--source`; or an unknown option. An empty `--file` is not a usage error: it has no searchable words.
+Exit status: 0 when a destination is suggested and every record, file and remembered destination could be used, or when a confirmation succeeds, even with load problems elsewhere. 1 when nothing is suggested, a record or file could not be read, the remembered destination cannot be used, the `--file` cannot be read, or the confirmation fails: an invalid destination, a root record that is missing or does not load, or an edit that cannot be made safely. Suggestions are still printed. 2 for a usage error: no text arguments, or only blank ones, without `--file`; text together with `--file`; `--confirm` without `--source` or with text; an option without its value or given twice; an empty `--source`; or an unknown option. An empty `--file` is not a usage error: it has no searchable words.
 
 ## Status
 
