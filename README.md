@@ -144,7 +144,7 @@ The search types `Passage`, `FilePassages`, `SkipReason`, `SkippedFile`, `FileEr
 - `changed`: the normalized changed paths.
 - `judged`: whether the passages were judged, with a `message` when they were not.
 - `model`: the Jev model.
-- `passages`: every candidate passage with its judgment.
+- `passages`: one entry per candidate passage and changed path, with its judgment.
 - `files`: the paths needing an edit.
 - `skipped`, `errors` and `diagnostics`: skipped files, unreadable files and load problems.
 
@@ -153,6 +153,7 @@ Changed paths:
 - Paths are repository-rooted, and they may name deleted files. `.` and `..` segments are resolved, and duplicates are dropped.
 - A `RangeError` is thrown for an empty list, a path without a leading `/`, a path that escapes the root, or an empty model name.
 - A path is a directory when it ends in `/` or names a crawled directory. End a deleted directory's path with `/`.
+- `/` is the repository root. Only references to `/` cite it, and it has no mentions.
 
 Each passage carries the `changed` path it was found for and a `reason`. There are two kinds of reason.
 
@@ -161,47 +162,54 @@ Each passage carries the `changed` path it was found for and a `reason`. There a
 - An entry cites the changed path when one of its references names that path or one of its ancestor directories, with or without a trailing slash. For example, `/policies/refunds.md`, `/policies/`, `/policies` and `/` all cite `/policies/refunds.md`. A reference to a file inside a changed directory does not cite the directory.
 - Files cite through their entry. Directories cite through the top-level `references` of their record.
 - The reason carries the `record` that holds the citation and the citing `references`, in record order. When an entry cites the path more than once, every citing reference is listed. For a file, the reason also carries the entry's `description`.
-- A citing file is split into passages of at most 40 lines, so Jev sees the whole file. A citing directory has one passage, its record's `purpose`, without line numbers.
-- A citing file has no passages when it is empty, or when it is skipped as in Find (binary, over 1 MiB, or not a regular file). A skipped file appears in `skipped`.
-- These entries are left out: the entry for the changed path itself, and entries whose files are ignored or missing.
+- A citing file is split into passages of at most 40 lines, so Jev sees the whole file.
+- Some citing entries have one record passage instead, without line numbers:
+  - A citing directory's passage is its record's `purpose`.
+  - A citing file without readable text has its entry's `description` as its passage. A file has no readable text when it is empty, unreadable, or skipped as in Find (binary, over 1 MiB, or not a regular file). The file still appears in `skipped` or `errors`, and Jev is told that its content is not available as text.
+  - When no purpose or description is recorded, the passage text is empty. Jev still judges the passage on the citing references and their `why`, and is told that nothing is recorded. The CLI shows `(none recorded)`.
+- So every citing entry is judged, or listed as unjudged. Only these entries are left out: the entry for the changed path itself, and entries whose files are ignored or missing.
 
-`mention`: a line mentions the changed path, but its file's entry has no reference to it.
+`mention`: a line mentions the changed path's name, but its file's own entry has no reference to it.
+
+- A reference on the file's directory record does not count. That directory is a separate `reference` passage, so the line is still reported as an unlinked mention.
 
 - A changed file is mentioned when a line contains its name as a whole path segment. For example, `refunds.md` matches `See refunds.md.` and `/policies/refunds.md`, but not `old-refunds.md`, `refunds.mdx` or `refunds.md.bak`.
 - A changed directory is mentioned by its name followed by `/`, such as `policies/`. The root has no name, so it has no mentions.
 - Matching is literal and case-sensitive. Each matching line is one passage.
-- The changed file itself is not searched. Files whose entry cites the changed path are not searched either, because their blocks already cover them.
+- The changed file itself is not searched. Files whose entry cites the changed path are not searched either, because their own passages already cover them.
 
 Judgment:
 
-- Each passage goes to Jev as its own context with one focused bool question (`question("edit").ask(...).bool({ true, false })`):
+- Each distinct passage goes to Jev as one context in one request. A passage is distinct by its path and lines.
+- The request asks one focused bool question for each changed path the passage relates to. The question id is the changed path: `question(changed).ask(...).bool({ true, false })`. Questions in one judgy run are independent, and each one sees only the context.
   - Question: `Given that <changed> changed, does this passage need an edit?`
   - `true`: `The passage relies on <changed>, and the change may have made it wrong, outdated or broken.`
   - `false`: `The passage is still accurate after the change, or it does not rely on <changed>.`
 - The context holds these lines:
-  - the changed path;
+  - for each related changed path, the path itself, then either the citing references with their `why` (for a reference), or a line saying the file mentions the path's name, which may refer to the changed path, without a reference (for a mention);
   - the caller's `note` about what changed, when given;
-  - for a reference, the citing references with their `why`, and the entry's description;
-  - for a mention, a line saying the file mentions the path without a reference;
-  - the passage and its location.
+  - the entry's description, for a block of a citing file;
+  - the passage and its location. For a record passage, this is the purpose, or the description of a file whose content is not available as text.
 - No diff or excerpt of the changed file is sent. Describe the change in `note` for better judgments.
 - `judgment` takes one of three forms:
   - `judged`, with `needsEdit` and `probability`. `probability` is how likely the passage needs an edit. `needsEdit` is true from 0.5, as judgy decides.
-  - `failed`, with a `message`, when the request or its answer failed. judgy returns failures as values. Each failure is reported on its passage, and the other passages are still judged.
+  - `failed`, with a `message`, when the request or its answer failed. judgy returns failures as values. A failed request fails every question it carried, and a malformed answer fails only its own question. Each failure is reported on its passage and changed path, and the other passages are still judged.
   - `unjudged`, when no key is set.
-- Each passage is one request. Requests are sent one at a time, in output order. The number of passages has no limit, so a widely mentioned name leads to many requests.
+- Cost: there is one request per distinct passage, not per passage and changed path. Requests are sent one at a time, in output order.
+  - For example, take a 2000-line file citing `/src/`, assessed for 20 changed files under `/src/`. That is 50 requests with 20 questions each, not 1000 requests.
+  - The number of passages has no limit, so a widely mentioned name, or a large citing file, still leads to many requests.
 
 Configuration:
 
 - The API key comes only from the `TYPESAFE_AI_API_KEY` environment variable. It goes to judgy and is never logged, returned or written to disk.
-- When the key is unset or empty, nothing is sent. Every passage is `unjudged`, `judged` is false, `files` is empty, and `message` says that the key is not set.
+- Surrounding whitespace is trimmed from the key. When the key is unset, empty or only whitespace, nothing is sent. Every passage is `unjudged`, `judged` is false, `files` is empty, and `message` says that the key is not set.
 - `model` picks the Jev model. It defaults to `jev-latest`.
 - `note` describes the change. A blank note counts as none.
 - `fetch` replaces the `fetch` that judgy sends requests with, for tests or proxies. Tests always inject a fake.
 
 Order and files:
 
-- Passages are sorted by path in UTF-16 code unit order, then by first line, then by changed path. A directory's purpose comes before any line. The same input on the same tree always gives the same passages and the same request order.
+- Passages are sorted by path in UTF-16 code unit order, then by first line, then by last line, then by changed path. A record passage comes before any line. The entries for one passage are therefore next to each other, and requests follow this order. The same input on the same tree always gives the same passages and the same request order.
 - `files` lists the paths that have at least one passage judged to need an edit.
 - Only `LoadResult.files` are searched, so `ignore` applies. Skipped and unreadable files are reported as in Find, and load diagnostics are passed through.
 - A nested `.contextrie` that matches `ignore` is not loaded, so its references cite nothing. Its directory's other files are still searched for mentions unless they are ignored too.
@@ -257,11 +265,11 @@ bun cli/index.ts assess /policies/ --json
 
 Text output lists each path that has passages needing an edit, failed passages or unjudged passages. Each passage shows:
 
-- its location, its changed path and its verdict;
+- its location, its changed path and its verdict. The location is a line range, or `purpose` or `description` for a record passage;
 - its reasons;
-- its lines.
+- its lines, or its purpose or description, shown as `(none recorded)` when empty.
 
-A summary line follows. Passages judged not to need an edit appear only in the summary count and in `--json`. With no passages, it prints `No passages cite or mention <paths>.`. As in `contextrie find`, text output collapses each run of whitespace in `why` text, purposes, passage lines and failure messages to one space, line breaks and stray carriage returns included, so multi-line text cannot pass for another line. `--json` prints the whole `AssessResult` as JSON indented by two spaces, with that text unchanged.
+A summary line follows. Its count is of entries, one per passage and changed path, not of requests. Passages judged not to need an edit appear only in the summary count and in `--json`. With no passages, it prints `No passages cite or mention <paths>.`. As in `contextrie find`, text output collapses each run of whitespace in `why` text, purposes, passage lines and failure messages to one space, line breaks and stray carriage returns included, so multi-line text cannot pass for another line. `--json` prints the whole `AssessResult` as JSON indented by two spaces, with that text unchanged.
 
 When passages exist but no key is set, stderr gets `contextrie assess: TYPESAFE_AI_API_KEY is not set, so the passages were not judged.`. Load diagnostics and unreadable files are reported on stderr as `contextrie assess: <path>: …`.
 
