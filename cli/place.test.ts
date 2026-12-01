@@ -92,9 +92,12 @@ describe("contextrie place", () => {
     const root = await repo();
 
     const { stdout, code } = await place(root, "refund", "--json");
+    // A repeated flag changes nothing; only options that take a value may not repeat.
+    const repeated = await place(root, "--json", "refund", "--json");
 
     expect(code).toBe(0);
     expect(stdout).toBe(`${JSON.stringify(await new Contextrie(root).place("refund"), null, 2)}\n`);
+    expect(repeated).toEqual({ stdout, stderr: "", code: 0 });
   });
 
   test("reports when suggestions were cut by the limit", async () => {
