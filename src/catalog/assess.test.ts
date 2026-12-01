@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Fetch } from "judgy";
@@ -46,17 +46,23 @@ interface SentRequest {
 }
 
 /**
- * A fake Jev endpoint shaped like TypeSafe's System One API: the answer to the one bool question travels
- * under the wire key `q0` as `{ type: "noul", noul: <probability of true> }`. `answer` maps the request's
- * state text to that probability, or to a whole Response.
+ * A fake Jev endpoint shaped like TypeSafe's System One API: each bool question travels under a wire key
+ * (`q0`, `q1`, …) and is answered under the same key as `{ type: "noul", noul: <probability of true> }`.
+ * `answer` maps the request's state text and a question's instructions to that probability; a Response
+ * returned for any question becomes the whole reply.
  */
-const fakeJev = (answer: (state: string) => number | Response = () => 0.9) => {
+const fakeJev = (answer: (state: string, instructions: string) => number | Response = () => 0.9) => {
   const sent: SentRequest[] = [];
   const fetch: Fetch = async (input, init) => {
     const body = JSON.parse(String(init?.body)) as SentRequest["body"];
     sent.push({ url: String(input), headers: init?.headers as Record<string, string>, body });
-    const result = answer(body.state);
-    return result instanceof Response ? result : Response.json({ answers: { q0: { type: "noul", noul: result } } });
+    const answers: Record<string, { type: string; noul: number }> = {};
+    for (const [key, { instructions }] of Object.entries(body.questions)) {
+      const result = answer(body.state, instructions);
+      if (result instanceof Response) return result;
+      answers[key] = { type: "noul", noul: result };
+    }
+    return Response.json({ answers });
   };
   return { fetch, sent };
 };
@@ -151,9 +157,9 @@ describe("Assessor.assess", () => {
       model: "jev-preview",
       state: [
         "Changed path: /policies/refunds.md",
-        "What changed: The refund deadline is now 14 days.",
         "/docs/support/refunds.md records that it relies on:",
         "- /policies/refunds.md: The refund deadline quoted here comes from this policy.",
+        "What changed: The refund deadline is now 14 days.",
         "Description of /docs/support/refunds.md: Explains when a customer can request a refund.",
         "Passage from /docs/support/refunds.md, lines 1-2:",
         "# Refunds",
@@ -173,8 +179,8 @@ describe("Assessor.assess", () => {
     expect(mention?.body.state).toBe(
       [
         "Changed path: /policies/refunds.md",
+        "/guide.md mentions the name refunds.md, which may refer to /policies/refunds.md, without recording a reference to it.",
         "What changed: The refund deadline is now 14 days.",
-        "/guide.md mentions /policies/refunds.md without recording a reference to it.",
         "Passage from /guide.md, line 2:",
         "See policies/refunds.md for the deadline.",
       ].join("\n"),
@@ -256,20 +262,157 @@ describe("Assessor.assess", () => {
     expect(blocks[2]?.text).toBe("line 81\nline 82\nline 83\nline 84\nline 85");
   });
 
-  test("a citing file that is empty, skipped or missing has no passages", async () => {
-    const cite = (name: string) =>
-      `  - ${name}:\n      description: Cites the policy.\n      references:\n        - path: /policies/refunds.md\n`;
+  test("a citing file without readable text gets one passage from its description; a missing one gets none", async () => {
+    const cite = (name: string, description?: string) =>
+      [
+        `  - ${name}:`,
+        ...(description === undefined ? [] : [`      description: ${description}`]),
+        "      references:",
+        "        - path: /policies/",
+        "          why: Generated from the policies.",
+        "",
+      ].join("\n");
     const root = await refundRepo({
-      "docs/support/.contextrie": `${SUPPORT_RECORD}${cite("photo.png")}${cite("missing.md")}`,
+      "docs/support/.contextrie": [
+        SUPPORT_RECORD,
+        cite("big.json", "Generated spec."),
+        cite("link.md", "A link."),
+        cite("nodesc.bin"),
+        cite("photo.png", "A photo."),
+        cite("missing.md", "Not on disk."),
+      ].join(""),
       "docs/support/refunds.md": "",
+      "docs/support/big.json": "a".repeat(1_048_577),
+      "docs/support/nodesc.bin": "\u0000binary",
       "docs/support/photo.png": "\u0000binary",
+    });
+    await symlink(join(root, "guide.md"), join(root, "docs/support/link.md"));
+    const jev = fakeJev();
+
+    const result = await new Assessor(root).assess(["/policies/refunds.md"], { fetch: jev.fetch });
+
+    expect(result.passages.map(({ path, line, end, text }) => ({ path, line, end, text }))).toEqual([
+      { path: "/docs/support/big.json", line: undefined, end: undefined, text: "Generated spec." },
+      { path: "/docs/support/link.md", line: undefined, end: undefined, text: "A link." },
+      { path: "/docs/support/nodesc.bin", line: undefined, end: undefined, text: "" },
+      { path: "/docs/support/photo.png", line: undefined, end: undefined, text: "A photo." },
+      {
+        path: "/docs/support/refunds.md",
+        line: undefined,
+        end: undefined,
+        text: "Explains when a customer can request a refund.",
+      },
+      { path: "/guide.md", line: 2, end: 2, text: "See policies/refunds.md for the deadline." },
+    ]);
+    expect(result.passages[0]?.reason).toEqual({
+      kind: "reference",
+      record: "/docs/support/",
+      references: [{ path: "/policies/", why: "Generated from the policies." }],
+      description: "Generated spec.",
+    });
+    expect(result.skipped).toEqual([
+      { path: "/docs/support/big.json", reason: "too-large" },
+      { path: "/docs/support/link.md", reason: "not-regular" },
+      { path: "/docs/support/nodesc.bin", reason: "binary" },
+      { path: "/docs/support/photo.png", reason: "binary" },
+    ]);
+    expect(result.errors).toEqual([]);
+    expect(jev.sent[0]?.body.state).toBe(
+      [
+        "Changed path: /policies/refunds.md",
+        "/docs/support/big.json records that it relies on:",
+        "- /policies/: Generated from the policies.",
+        "The content of /docs/support/big.json is not available as text. Its description:",
+        "Generated spec.",
+      ].join("\n"),
+    );
+    expect(jev.sent[2]?.body.state).toEndWith(
+      "\nThe content of /docs/support/nodesc.bin is not available as text, and it has no description.",
+    );
+  });
+
+  test("a citing directory record without a purpose gets an empty passage that Jev judges on its references", async () => {
+    const root = await fixture({
+      ".contextrie": "purpose: Demo.\nentries:\n  - help/\n",
+      "help/.contextrie": "references:\n  - path: /policies/refunds.md\n    why: Summarizes the refund policy.\nentries: []\n",
+      "policies/refunds.md": "14 days.\n",
+    });
+    const jev = fakeJev();
+
+    const result = await new Assessor(root).assess(["/policies/refunds.md"], { fetch: jev.fetch });
+
+    expect(result.passages.map(({ path, line, text, judgment }) => ({ path, line, text, judgment }))).toEqual([
+      { path: "/help/", line: undefined, text: "", judgment: { status: "judged", needsEdit: true, probability: 0.9 } },
+    ]);
+    expect(jev.sent[0]?.body.state).toBe(
+      [
+        "Changed path: /policies/refunds.md",
+        "/help/ records that it relies on:",
+        "- /policies/refunds.md: Summarizes the refund policy.",
+        "No purpose is recorded for /help/.",
+      ].join("\n"),
+    );
+  });
+
+  test("keeps only well-formed top-level references", async () => {
+    const root = await fixture({
+      ".contextrie": "purpose: Demo.\nentries:\n  - a/\n  - b/\n",
+      "a/.contextrie": "purpose: A.\nreferences: 5\nentries: []\n",
+      "b/.contextrie": [
+        "purpose: B.",
+        "references:",
+        "  - just a string",
+        "  - path: refunds.md",
+        "  - path: 3",
+        "  - why: No path.",
+        "  - path: /policies/refunds.md",
+        "    why: 7",
+        "entries: []",
+        "",
+      ].join("\n"),
+      "policies/refunds.md": "14 days.\n",
     });
 
     const result = await new Assessor(root).assess(["/policies/refunds.md"], { fetch: fakeJev().fetch });
 
-    expect(result.passages.map(({ path }) => path)).toEqual(["/guide.md"]);
-    expect(result.skipped).toEqual([{ path: "/docs/support/photo.png", reason: "binary" }]);
-    expect(result.errors).toEqual([]);
+    expect(result.passages.map(({ path, reason }) => ({ path, reason }))).toEqual([
+      { path: "/b/", reason: { kind: "reference", record: "/b/", references: [{ path: "/policies/refunds.md" }] } },
+    ]);
+  });
+
+  test("for the changed root, only entries citing / are candidates and nothing is searched for mentions", async () => {
+    const root = await fixture({
+      ".contextrie": [
+        "purpose: Demo.",
+        "references:",
+        "  - path: /",
+        "entries:",
+        "  - all.md:",
+        "      description: Everything.",
+        "      references:",
+        "        - path: /",
+        "  - src.md:",
+        "      description: Source notes.",
+        "      references:",
+        "        - path: /src/",
+        "  - sub/",
+        "",
+      ].join("\n"),
+      "sub/.contextrie": "purpose: Sub.\nreferences:\n  - path: /\nentries: []\n",
+      "all.md": "All of / and src/.\n",
+      "src.md": "See src/ and sub/.\n",
+      "other.md": "Mentions / and sub/ and src/index.ts.\n",
+    });
+    const jev = fakeJev();
+
+    const result = await new Assessor(root).assess(["/"], { fetch: jev.fetch });
+
+    expect(result.changed).toEqual(["/"]);
+    expect(result.passages.map(({ path, reason }) => [path, reason.kind])).toEqual([
+      ["/all.md", "reference"],
+      ["/sub/", "reference"],
+    ]);
+    expect(jev.sent).toHaveLength(2);
   });
 
   test("an unlinked mention is the file name or path as a whole segment, outside the changed and citing files", async () => {
@@ -331,28 +474,73 @@ describe("Assessor.assess", () => {
     expect(self.passages).toEqual([]);
   });
 
-  test("orders passages by path, line and changed path, whatever the order of the changed paths", async () => {
+  test("orders passages by path, line and changed path, and asks about a shared passage in one request", async () => {
     const root = await refundRepo({ "guide.md": "refunds.md and shipping.md\n", "policies/shipping.md": "Ship.\n" });
-    const asked: string[] = [];
-    const jev = fakeJev((state) => {
-      asked.push(state.split("\n")[0] ?? "");
-      return 0.6;
-    });
+    const jev = fakeJev((_state, instructions) => (instructions.includes("shipping") ? 0.3 : 0.6));
 
     const forward = await new Assessor(root).assess(["/policies/shipping.md", "/policies/refunds.md"], { fetch: jev.fetch });
     const backward = await new Assessor(root).assess(["/policies/refunds.md", "/policies/shipping.md"], {
       fetch: jev.fetch,
     });
 
-    expect(forward.passages.map(({ path, line, changed }) => [path, line, changed])).toEqual([
-      ["/docs/support/refunds.md", 1, "/policies/refunds.md"],
-      ["/guide.md", 1, "/policies/refunds.md"],
-      ["/guide.md", 1, "/policies/shipping.md"],
+    expect(forward.passages.map(({ path, line, changed, judgment }) => [path, line, changed, judgment])).toEqual([
+      ["/docs/support/refunds.md", 1, "/policies/refunds.md", { status: "judged", needsEdit: true, probability: 0.6 }],
+      ["/guide.md", 1, "/policies/refunds.md", { status: "judged", needsEdit: true, probability: 0.6 }],
+      ["/guide.md", 1, "/policies/shipping.md", { status: "judged", needsEdit: false, probability: 0.3 }],
     ]);
     expect(backward.passages).toEqual(forward.passages);
     expect(backward.changed).toEqual(["/policies/refunds.md", "/policies/shipping.md"]);
-    expect(asked.slice(0, 3)).toEqual(asked.slice(3));
     expect(forward.files).toEqual(["/docs/support/refunds.md", "/guide.md"]);
+    // Two requests per run: the block, then the guide line with one question per changed path.
+    expect(jev.sent).toHaveLength(4);
+    expect(jev.sent.slice(2)).toEqual(jev.sent.slice(0, 2));
+    const guide = jev.sent[1]?.body;
+    expect(Object.values(guide?.questions ?? {}).map(({ instructions }) => instructions)).toEqual([
+      "Given that /policies/refunds.md changed, does this passage need an edit?",
+      "Given that /policies/shipping.md changed, does this passage need an edit?",
+    ]);
+    expect(guide?.state).toBe(
+      [
+        "Changed path: /policies/refunds.md",
+        "/guide.md mentions the name refunds.md, which may refer to /policies/refunds.md, without recording a reference to it.",
+        "Changed path: /policies/shipping.md",
+        "/guide.md mentions the name shipping.md, which may refer to /policies/shipping.md, without recording a reference to it.",
+        "Passage from /guide.md, line 1:",
+        "refunds.md and shipping.md",
+      ].join("\n"),
+    );
+  });
+
+  test("sends each block of a file citing an ancestor once, with one question per changed path under it", async () => {
+    const text = Array.from({ length: 85 }, (_, index) => `line ${index + 1}`).join("\n");
+    const root = await fixture({
+      ".contextrie": "purpose: Demo.\nentries:\n  - api.md:\n      description: API notes.\n      references:\n        - path: /src/\n          why: Documents the handlers.\n",
+      "api.md": `${text}\n`,
+    });
+    const jev = fakeJev((state, instructions) => {
+      if (state.includes("lines 41-80")) return Response.json({ detail: "Busy." }, { status: 503 });
+      return instructions.includes("/src/b.ts") ? 0.7 : 0.1;
+    });
+
+    const result = await new Assessor(root).assess(["/src/a.ts", "/src/b.ts", "/src/c.ts"], { fetch: jev.fetch });
+
+    expect(jev.sent).toHaveLength(3);
+    expect(jev.sent.map(({ body }) => Object.keys(body.questions).length)).toEqual([3, 3, 3]);
+    expect(result.passages).toHaveLength(9);
+    expect(result.passages.map(({ line, changed, judgment }) => [line, changed, judgment.status])).toEqual([
+      [1, "/src/a.ts", "judged"],
+      [1, "/src/b.ts", "judged"],
+      [1, "/src/c.ts", "judged"],
+      [41, "/src/a.ts", "failed"],
+      [41, "/src/b.ts", "failed"],
+      [41, "/src/c.ts", "failed"],
+      [81, "/src/a.ts", "judged"],
+      [81, "/src/b.ts", "judged"],
+      [81, "/src/c.ts", "judged"],
+    ]);
+    expect(result.passages[1]?.judgment).toEqual({ status: "judged", needsEdit: true, probability: 0.7 });
+    expect(result.passages[3]?.judgment).toEqual({ status: "failed", message: "jev responded with HTTP 503: Busy." });
+    expect(result.files).toEqual(["/api.md"]);
   });
 
   test("reports a failed Jev request or a malformed answer on its passage without dropping the others", async () => {
@@ -391,7 +579,7 @@ describe("Assessor.assess", () => {
     const root = await refundRepo();
     const jev = fakeJev();
 
-    for (const key of [undefined, ""]) {
+    for (const key of [undefined, "", "   "]) {
       if (key === undefined) delete process.env.TYPESAFE_AI_API_KEY;
       else process.env.TYPESAFE_AI_API_KEY = key;
 
@@ -495,6 +683,10 @@ describe("Assessor.assess", () => {
     const result = await new Assessor(root).assess(["/policies/refunds.md"], { fetch: fakeJev().fetch });
 
     expect(result.errors.map(({ path }) => path)).toEqual(["/docs/support/refunds.md", "/locked.md"]);
-    expect(result.passages.map(({ path }) => path)).toEqual(["/guide.md"]);
+    // The unreadable citing file is still a candidate, through its description.
+    expect(result.passages.map(({ path, line, text }) => [path, line, text])).toEqual([
+      ["/docs/support/refunds.md", undefined, "Explains when a customer can request a refund."],
+      ["/guide.md", 2, "See policies/refunds.md for the deadline."],
+    ]);
   });
 });

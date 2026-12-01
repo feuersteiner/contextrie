@@ -30,8 +30,11 @@ const plural = (count: number, word: string): string => `${count} ${word}${count
 /** Keep record text, passage lines and messages on one output line, so they cannot pass for other lines. */
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-const location = ({ line, end }: AssessPassage): string =>
-  line === undefined ? "purpose" : line === end ? `line ${line}` : `lines ${line}-${end}`;
+/** Lines of a file; or for a record passage, a directory's purpose or the description of a file without readable text. */
+const location = ({ path, line, end }: AssessPassage): string => {
+  if (line === undefined) return path.endsWith("/") ? "purpose" : "description";
+  return line === end ? `line ${line}` : `lines ${line}-${end}`;
+};
 
 /** The verdict of a shown passage; passages judged not to need an edit are not shown. */
 const verdict = ({ judgment }: AssessPassage): string => {
@@ -55,7 +58,7 @@ const passageLines = (passage: AssessPassage): string[] => {
           why === undefined ? `    cites ${path}` : `    cites ${path}: ${oneLine(why)}`,
         )),
     ...(line === undefined
-      ? [`    ${oneLine(text)}`]
+      ? [`    ${oneLine(text) || "(none recorded)"}`]
       : text.split("\n").map((part, index) => `    ${line + index}: ${oneLine(part)}`)),
   ];
 };

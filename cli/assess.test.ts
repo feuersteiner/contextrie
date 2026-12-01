@@ -37,16 +37,21 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-/** A fake Jev endpoint: the bool answer travels under the wire key `q0` as `{ type: "noul", noul }`. */
+/**
+ * A fake Jev endpoint: every bool question is answered under its wire key (`q0`, `q1`, …) as `{ type: "noul", noul }`.
+ * `answer` maps the request's state to that probability, or to a whole Response.
+ */
 const fakeJev = (answer: (state: string) => number | Response) => {
   const states: string[] = [];
   const models: string[] = [];
   const fetch: Fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as { model: string; state: string };
+    const body = JSON.parse(String(init?.body)) as { model: string; state: string; questions: Record<string, unknown> };
     states.push(body.state);
     models.push(body.model);
     const result = answer(body.state);
-    return result instanceof Response ? result : Response.json({ answers: { q0: { type: "noul", noul: result } } });
+    if (result instanceof Response) return result;
+    const answers = Object.fromEntries(Object.keys(body.questions).map((key) => [key, { type: "noul", noul: result }]));
+    return Response.json({ answers });
   };
   return { fetch, states, models };
 };
@@ -197,6 +202,47 @@ describe("contextrie assess", () => {
     );
     const json = await assess(root, jev.fetch, "policy.md", "--json");
     expect(JSON.parse(json.stdout).passages[0].text).toBe("  Ask\rfor a refund.");
+  });
+
+  test("lists a citing file without readable text by its description and a directory without a purpose, and exits 1", async () => {
+    const root = await fixture({
+      ".contextrie": [
+        "purpose: Demo.",
+        "entries:",
+        "  - openapi.json:",
+        "      description: Generated API spec.",
+        "      references:",
+        "        - path: /src/api/",
+        "          why: Generated from the API handlers; regenerate after handler changes.",
+        "  - tools/",
+        "",
+      ].join("\n"),
+      "openapi.json": "x".repeat(1_048_577),
+      "tools/.contextrie": "references:\n  - path: /src/\nentries: []\n",
+      "src/api/users.ts": "export {};\n",
+    });
+    delete process.env.TYPESAFE_AI_API_KEY;
+
+    const { stdout, stderr, code } = await assess(root, unused, "src/api/users.ts");
+
+    expect(code).toBe(1);
+    expect(stderr).toBe("contextrie assess: TYPESAFE_AI_API_KEY is not set, so the passages were not judged.\n");
+    expect(stdout).toBe(
+      [
+        "/openapi.json",
+        "  description, for /src/api/users.ts: not judged",
+        "    cites /src/api/: Generated from the API handlers; regenerate after handler changes.",
+        "    Generated API spec.",
+        "",
+        "/tools/",
+        "  purpose, for /src/api/users.ts: not judged",
+        "    cites /src/",
+        "    (none recorded)",
+        "",
+        "Found 2 passages; none were judged.",
+        "",
+      ].join("\n"),
+    );
   });
 
   test("passes --note and --model to Jev and accepts ./ paths and paths after --", async () => {

@@ -19,7 +19,10 @@ export type AssessReason =
    * `record` is the record holding the citing references and `references` lists them in record order.
    */
   | { kind: "reference"; record: DirectoryPath; references: Reference[]; description?: string }
-  /** The passage mentions the changed path or its name, and its file's entry does not cite it. */
+  /**
+   * The passage mentions the changed path's name, and its file's own entry does not cite it. A citation on the
+   * file's directory record does not count; that directory is a separate `reference` passage.
+   */
   | { kind: "mention" };
 
 /** Jev's answer to whether a passage needs an edit. */
@@ -37,10 +40,13 @@ export interface AssessPassage {
   path: ReferencePath;
   /** The changed path this passage was found for. */
   changed: ReferencePath;
-  /** 1-based first and last line of the passage in its file. Absent for a directory, whose passage is its purpose. */
+  /**
+   * 1-based first and last line of the passage in its file. Both are absent for a record passage: a citing
+   * directory's purpose, or the description of a citing file with no readable text (empty, skipped or unreadable).
+   */
   line?: number;
   end?: number;
-  /** The passage's lines joined with `\n`, or the directory record's purpose. */
+  /** The passage's lines joined with `\n`, or a record passage's purpose or description; empty when none is recorded. */
   text: string;
   reason: AssessReason;
   judgment: AssessJudgment;
@@ -54,7 +60,10 @@ export interface AssessResult {
   message?: string;
   /** The Jev model that judged, or would have judged, the passages. */
   model: string;
-  /** Every candidate passage, sorted by path, line, changed path and reason kind. */
+  /**
+   * One entry per passage and changed path, sorted by path in UTF-16 code unit order, then first line, then last line
+   * (record passages first), then changed path.
+   */
   passages: AssessPassage[];
   /** Paths with at least one passage judged to need an edit, in UTF-16 code unit order. */
   files: ReferencePath[];
