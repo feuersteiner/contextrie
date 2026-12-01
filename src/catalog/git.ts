@@ -12,7 +12,8 @@ interface GitRun {
 
 /** Changes between a base commit and the working tree, with paths relative to the root (no leading slash). */
 export interface GitChanges {
-  renames: { from: string; to: string }[];
+  /** Renamed paths with their blob ids at the base (`source`) and now (`target`). */
+  renames: { from: string; to: string; source: string; target: string }[];
   /** Deleted paths and their blob ids at the base. */
   deleted: Map<string, string>;
   /**
@@ -86,7 +87,7 @@ export const parseRawDiff = (output: string): GitChanges => {
     const path = tokens[index++] ?? "";
     if (status.startsWith("R") || status.startsWith("C")) {
       const to = tokens[index++] ?? "";
-      if (status.startsWith("R")) changes.renames.push({ from: path, to });
+      if (status.startsWith("R")) changes.renames.push({ from: path, to, source, target });
     } else if (status === "D") {
       changes.deleted.set(path, source);
     } else if (status === "M") {

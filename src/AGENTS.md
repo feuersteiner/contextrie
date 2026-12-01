@@ -6,7 +6,7 @@
 - `src/index.ts`: the `Contextrie` main class; not a barrel.
 - `src/catalog/`: incoming placement, descriptions and record maintenance, and assessing change impacts.
   - `maintain.ts`: the `Maintainer` command flags missing records, additions, deletions, moves and edits, and writes agent-supplied descriptions with `describe`.
-  - `describe.ts`: targeted text edits of record entries, `purpose` and `terms` that keep every other line and verify the result by parsing it again.
+  - `describe.ts`: targeted text edits of record entries, `purpose` and `terms` that change only the lines they must, keep a byte order mark and line endings, and verify the result by parsing it again.
   - `git.ts`: git plumbing for maintenance, run through `Bun.spawn` argument arrays: base resolution, rename-detecting diffs, blob hashes and file contents at a base.
   - `index.ts` still exports the empty `Catalog` placeholder for placement and assessment beside `Maintainer`.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.

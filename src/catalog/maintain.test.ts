@@ -7,6 +7,9 @@ import { Maintainer } from "./maintain.ts";
 
 const roots: string[] = [];
 
+/** Permission tests are skipped as root, which can read and write any file. */
+const isRoot = process.getuid?.() === 0;
+
 /** Git for fixtures, isolated from the user's configuration and hooks. */
 const git = async (cwd: string, ...args: string[]): Promise<string> => {
   const child = Bun.spawn(["git", ...args], {
@@ -363,23 +366,54 @@ describe("Maintainer.maintain with git", () => {
     ]);
   });
 
-  test("does not pair empty files by content", async () => {
-    const root = await repository({
-      ".contextrie": "purpose: Root.\nentries:\n  - a/\n  - b/\n",
-      "a/.contextrie": "purpose: A.\nentries:\n  - .gitkeep: Keeps the directory.\n",
-      "a/.gitkeep": "",
-      "b/.contextrie": "purpose: B.\nentries: []\n",
-    });
-    await rm(join(root, "a/.gitkeep"));
-    await writeFile(join(root, "b/__init__.py"), "");
+  describe("never pairs empty files", () => {
+    const emptyFiles = () =>
+      repository({
+        ".contextrie": "purpose: Root.\nentries:\n  - a/\n  - b/\n",
+        "a/.contextrie": "purpose: A.\nentries:\n  - .gitkeep: Keeps the directory.\n",
+        "a/.gitkeep": "",
+        "b/.contextrie": "purpose: B.\nentries: []\n",
+      });
 
-    expect(await kinds(root)).toEqual([
-      { kind: "deleted", path: "/a/.gitkeep", record: "/a/" },
-      { kind: "added", path: "/b/__init__.py", record: "/b/" },
-    ]);
+    test("by content, when the new file is untracked", async () => {
+      const root = await emptyFiles();
+      await rm(join(root, "a/.gitkeep"));
+      await writeFile(join(root, "b/__init__.py"), "");
+
+      expect(await kinds(root)).toEqual([
+        { kind: "deleted", path: "/a/.gitkeep", record: "/a/" },
+        { kind: "added", path: "/b/__init__.py", record: "/b/" },
+      ]);
+    });
+
+    test("through git's rename detection, when the change is staged", async () => {
+      const root = await emptyFiles();
+      await rm(join(root, "a/.gitkeep"));
+      await writeFile(join(root, "b/__init__.py"), "");
+      await git(root, "add", "-A");
+
+      expect(await kinds(root)).toEqual([
+        { kind: "deleted", path: "/a/.gitkeep", record: "/a/" },
+        { kind: "added", path: "/b/__init__.py", record: "/b/" },
+      ]);
+    });
+
+    test("through git's rename detection, when the change is committed", async () => {
+      const root = await emptyFiles();
+      const base = (await git(root, "rev-parse", "HEAD")).trim();
+      await rm(join(root, "a/.gitkeep"));
+      await writeFile(join(root, "b/empty.txt"), "");
+      await commit(root, "replace an empty file");
+
+      expect(await git(root, "diff", "--raw", "-M", base, "HEAD")).toContain("R100");
+      expect(await kinds(root, { since: base })).toEqual([
+        { kind: "deleted", path: "/a/.gitkeep", record: "/a/" },
+        { kind: "added", path: "/b/empty.txt", record: "/b/" },
+      ]);
+    });
   });
 
-  test.skipIf(process.getuid?.() === 0)("reports an added file it cannot read as a diagnostic and goes on", async () => {
+  test.skipIf(isRoot)("reports an added file it cannot read as a diagnostic and goes on", async () => {
     const root = await repository({
       ".contextrie": "purpose: Root.\nentries:\n  - old.md: Notes.\n",
       "old.md": "moved notes\n",
@@ -414,6 +448,57 @@ describe("Maintainer.maintain with git", () => {
 
     expect(await kinds(root)).toEqual([{ kind: "deleted", path: "/gone.md", record: "/" }]);
     expect(await kinds(root, { git: false })).toEqual([{ kind: "deleted", path: "/gone.md", record: "/" }]);
+  });
+
+  test.skipIf(isRoot)("counts a modified file it cannot read as changed and reports it", async () => {
+    const root = await repository({ ".contextrie": "purpose: Root.\nentries:\n  - a.md: A.\n", "a.md": "a\n" });
+    await writeFile(join(root, "a.md"), "changed\n");
+    await chmod(join(root, "a.md"), 0o000);
+
+    const result = await maintainer(root).maintain();
+    await chmod(join(root, "a.md"), 0o644);
+
+    expect(result.findings.map(({ kind, path }) => ({ kind, path }))).toEqual([{ kind: "edited", path: "/a.md" }]);
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "inaccessible",
+        path: "/a.md",
+        record: "/",
+        message: expect.stringMatching(/^could not read it to compare its content \(.*EACCES.*\)$/),
+      },
+    ]);
+  });
+
+  test("reports paths with line breaks per path instead of passing them to git", async () => {
+    const root = await repository({
+      ".contextrie": 'purpose: Root.\nentries:\n  - old.md: Notes.\n  - "odd\\nname.md": Odd.\n',
+      "old.md": "moved notes\n",
+      "odd\nname.md": "odd\n",
+    });
+    await rename(join(root, "old.md"), join(root, "new.md"));
+    await writeFile(join(root, "odd\nname.md"), "odd, changed\n");
+    await writeFile(join(root, "bad\nname.md"), "unrelated\n");
+
+    const result = await maintainer(root).maintain();
+
+    expect(result.findings.map(({ kind, path }) => ({ kind, path }))).toEqual([
+      { kind: "added", path: "/bad\nname.md" },
+      { kind: "moved", path: "/new.md" },
+    ]);
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "inaccessible",
+        path: "/bad\nname.md",
+        record: "/",
+        message: "could not read it to detect moves (its path contains a line break, which git path lists cannot carry)",
+      },
+      {
+        kind: "inaccessible",
+        path: "/odd\nname.md",
+        record: "/",
+        message: "could not check it for edits (its path contains a line break, which git path lists cannot carry)",
+      },
+    ]);
   });
 
   test("does not count a mode-only change as an edit", async () => {
@@ -638,6 +723,38 @@ describe("Maintainer.describe", () => {
     );
     await expect(subject.describe("/loose/a.md", "  ")).rejects.toThrow("the description must not be empty");
     await expect(subject.describe("loose/a.md", "X.")).rejects.toThrow("Not a repository-rooted path: loose/a.md");
+  });
+
+  test("describes a directory under a parent whose record is ignored without adding a pointer", async () => {
+    const vendor = "purpose: Not read.\nentries: []\n";
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries:\n  - vendor/\nignore:\n  - "vendor/.contextrie"\n',
+      "vendor/.contextrie": vendor,
+      "vendor/lib/a.js": "",
+    });
+
+    expect(await maintainer(root).describe("/vendor/lib/", "Library.")).toEqual({ written: ["/vendor/lib/.contextrie"] });
+    expect(await readFile(join(root, "vendor/lib/.contextrie"), "utf8")).toBe("purpose: Library.\nentries: []\n");
+    expect(await readFile(join(root, "vendor/.contextrie"), "utf8")).toBe(vendor);
+  });
+
+  test.skipIf(isRoot)("writes nothing when a record it needs cannot be written", async () => {
+    const parent = "purpose: Root.\nentries: []\n";
+    const root = await fixture({ ".contextrie": parent, "docs/guide.md": "", "notes/a.md": "" });
+    await chmod(join(root, ".contextrie"), 0o444);
+    await chmod(join(root, "notes"), 0o555);
+
+    const subject = maintainer(root);
+    const docs = subject.describe("/docs/", "Guides.");
+    await expect(docs).rejects.toThrow("/.contextrie cannot be written: ");
+    await chmod(join(root, ".contextrie"), 0o644);
+    const notes = subject.describe("/notes/", "Notes.");
+    await expect(notes).rejects.toThrow("/notes/.contextrie cannot be written: ");
+    await chmod(join(root, "notes"), 0o755);
+
+    expect(await Bun.file(join(root, "docs/.contextrie")).exists()).toBe(false);
+    expect(await Bun.file(join(root, "notes/.contextrie")).exists()).toBe(false);
+    expect(await readFile(join(root, ".contextrie"), "utf8")).toBe(parent);
   });
 
   test("never writes a record excluded by ignore, except the always-read root record", async () => {

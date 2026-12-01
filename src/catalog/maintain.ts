@@ -1,6 +1,7 @@
 import { YAML } from "bun";
 import { constants } from "node:fs";
 import { access, lstat, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { entryItems, ignoreMatcher, resolveRepoPath, type Loader } from "../loader/index.ts";
 import type { DirectoryPath, EntryItem, LoadDiagnostic, LoadResult } from "../loader/types.ts";
 import type { DirectoryRecord, ReferencePath } from "../types.ts";
@@ -48,6 +49,17 @@ const isRecordMapping = (value: unknown): value is DirectoryRecord =>
 
 /** Git writes an all-zero id for a working-tree file it did not hash. */
 const isUnknownId = (id: string): boolean => /^0+$/.test(id);
+
+/** The id of the empty blob in SHA-1 and SHA-256 repositories. */
+const EMPTY_BLOBS = new Set([
+  "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+]);
+
+/** Git reads path lists one path per line, so a path with a line break cannot be passed to it. */
+const hasLineBreak = (path: string): boolean => /[\n\r]/.test(path);
+
+const LINE_BREAK = "its path contains a line break, which git path lists cannot carry";
 
 const isDirectory = (path: string): boolean => path.endsWith("/");
 
@@ -116,6 +128,15 @@ const readableFiles = async (
   const files: { change: Change; size: number }[] = [];
   for (const change of changes) {
     const absolute = resolveRepoPath(root, `/${gitPath(change.path)}`);
+    if (hasLineBreak(absolute)) {
+      diagnostics.push({
+        kind: "inaccessible",
+        path: change.path,
+        record: change.record,
+        message: `could not read it ${purpose} (${LINE_BREAK})`,
+      });
+      continue;
+    }
     try {
       const stats = await lstat(absolute);
       // Git cannot hash a dangling symbolic link, so only regular files are kept.
@@ -137,7 +158,8 @@ const readableFiles = async (
 /**
  * Pair deletions with additions: first through git's rename detection, then by identical content,
  * comparing the deleted path's blob at the base with the added file on disk. A directory pairs through
- * its record. Content pairs count only when exactly one deletion and one addition share a non-empty blob.
+ * its record. Content pairs count only when exactly one deletion and one addition share a non-empty blob,
+ * and git renames of empty files are not pairs either.
  */
 const pairMoves = async (
   root: string,
@@ -157,6 +179,8 @@ const pairMoves = async (
   };
 
   for (const rename of changes.renames) {
+    // Git pairs any deleted empty file with any added one; empty content proves nothing, so those stay unpaired.
+    if (EMPTY_BLOBS.has(rename.source)) continue;
     const from = gone.get(rename.from);
     const to = fresh.get(rename.to);
     if (from && to && isDirectory(from.path) === isDirectory(to.path)) pair(from, to);
@@ -171,7 +195,7 @@ const pairMoves = async (
     const candidates = [...fresh.values()].filter(
       (change) => !isDirectory(change.path) || records.has(change.path as DirectoryPath),
     );
-    // Empty content proves nothing, and git's rename detection skips empty files as well.
+    // Empty content proves nothing, so empty files are not candidates.
     const targets = (await readableFiles(root, candidates, "to detect moves", diagnostics))
       .filter(({ size }) => size > 0)
       .map(({ change }) => change);
@@ -290,8 +314,9 @@ export class Maintainer {
    * created or updated. A directory's description becomes its own record's `purpose`, creating the record
    * when missing, and the parent record (when there is one) gets a pointer to it.
    * `terms` replaces existing terms, an empty list removes them, and omitting it keeps them.
-   * Every edit is computed before anything is written, so a refused edit writes nothing. Records that
-   * failed to load are refused, and a record excluded by `ignore` is never written.
+   * Every edit is computed and every target checked for write access before anything is written, so a
+   * refused edit or an unwritable record writes nothing. Records that failed to load are refused, and a
+   * record excluded by `ignore` is never written.
    */
   async describe(path: string, description: string, terms?: string[]): Promise<DescribeResult> {
     if (description.trim() === "") throw new Error("the description must not be empty");
@@ -358,7 +383,18 @@ export class Maintainer {
     const root = this.loader.root;
     const findings: MaintainFinding[] = [];
     const idsOf = (path: ReferencePath) => changes.modified.get(path.slice(1)) ?? { source: "", target: "" };
-    const modified = described.filter(({ path }) => changes.modified.has(path.slice(1)));
+    const modified = described.filter(({ path }) => {
+      if (!changes.modified.has(path.slice(1))) return false;
+      // The file and its record are read through git path lists, which a line break would split.
+      if (!hasLineBreak(path)) return true;
+      diagnostics.push({
+        kind: "inaccessible",
+        path,
+        record: parentOf(path),
+        message: `could not check it for edits (${LINE_BREAK})`,
+      });
+      return false;
+    });
     // Hash the working-tree files whose id git left unknown; one that cannot be read counts as changed.
     const unknown = modified.filter(({ path }) => isUnknownId(idsOf(path).target));
     const readable = await readableFiles(
@@ -425,15 +461,26 @@ export class Maintainer {
     }
   }
 
-  /** Write the edits that change their record, in order, and return the record files written. */
+  /**
+   * Write the edits that change their record and return the record files written. Every target is checked
+   * for write access before anything is written, and a new record is created before existing records change,
+   * so an unwritable target, or a record created by someone else since loading, writes nothing. An I/O failure
+   * during the writes themselves, such as a full disk, can still leave an earlier file written.
+   */
   async #write(edits: RecordEdit[]): Promise<ReferencePath[]> {
-    const written: ReferencePath[] = [];
-    for (const { file, absolute, before, after } of edits) {
-      if (after === before) continue;
+    const changed = edits.filter(({ before, after }) => after !== before);
+    const ordered = [...changed.filter(({ before }) => before === undefined), ...changed.filter(({ before }) => before !== undefined)];
+    for (const { file, absolute, before } of ordered) {
+      try {
+        await access(before === undefined ? dirname(absolute) : absolute, constants.W_OK);
+      } catch (error) {
+        throw new Error(`${file} cannot be written: ${messageOf(error)}`, { cause: error });
+      }
+    }
+    for (const { absolute, before, after } of ordered) {
       // A new record is created exclusively, so a record written since loading is never overwritten.
       await writeFile(absolute, after, before === undefined ? { flag: "wx" } : {});
-      written.push(file);
     }
-    return written;
+    return ordered.map(({ file }) => file);
   }
 }
