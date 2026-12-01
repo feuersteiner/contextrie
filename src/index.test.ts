@@ -24,3 +24,18 @@ test("Contextrie resolves its root and loads records through the loader", async 
   expect(result.diagnostics).toEqual([]);
   expect([...result.records.keys()]).toEqual(["/", "/src/"]);
 });
+
+test("Contextrie maintains records through the maintainer", async () => {
+  root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
+  await writeFile(join(root, ".contextrie"), "purpose: Root.\nentries: []\n");
+  await writeFile(join(root, "a.md"), "");
+
+  const contextrie = new Contextrie(root);
+
+  expect(contextrie.maintainer.loader).toBe(contextrie.loader);
+  expect((await contextrie.maintain({ git: false })).findings).toEqual([
+    { kind: "added", path: "/a.md", record: "/", message: "no entry describes this file" },
+  ]);
+  expect(await contextrie.describe("/a.md", "A.")).toEqual({ written: ["/.contextrie"] });
+  expect(await contextrie.maintain({ git: false })).toEqual({ findings: [], diagnostics: [] });
+});

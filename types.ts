@@ -18,3 +18,12 @@ export type {
   LoadResult,
   EntryItem,
 } from "./src/loader/types.ts";
+export type {
+  MaintainFindingKind,
+  MaintainFinding,
+  GitDiagnostic,
+  MaintainDiagnostic,
+  MaintainOptions,
+  MaintainResult,
+  DescribeResult,
+} from "./src/catalog/types.ts";
