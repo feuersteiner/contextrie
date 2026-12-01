@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DirectoryRecord } from "../types.ts";
-import { entryItems, Loader, resolveRepoPath } from "./index.ts";
+import { entryItems, ignoreMatcher, Loader, resolveRepoPath } from "./index.ts";
 
 const roots: string[] = [];
 
@@ -217,9 +217,18 @@ describe("Loader.load", () => {
     ]);
   });
 
-  test("reports negated ignore patterns instead of applying them", async () => {
+  test("reports negated ignore patterns instead of applying them, even behind leading slashes", async () => {
     const root = await fixture({
-      ".contextrie": 'purpose: Root.\nentries: []\nignore:\n  - "docs/**"\n  - "!docs/keep/**"\n  - "!keep"\n',
+      ".contextrie": [
+        "purpose: Root.",
+        "entries: []",
+        "ignore:",
+        '  - "docs/**"',
+        '  - "!docs/keep/**"',
+        '  - "!keep"',
+        '  - "/!keep"',
+        '  - "//!keep"',
+      ].join("\n"),
       "docs/keep/a.md": "",
       "keep/b.md": "",
     });
@@ -229,23 +238,50 @@ describe("Loader.load", () => {
     expect(result.settings.ignore).toEqual(["docs/**"]);
     expect(result.directories).toEqual(["/", "/keep/"]);
     expect(result.files).toEqual(["/keep/b.md"]);
-    expect(result.diagnostics.map(({ kind, message }) => ({ kind, message }))).toEqual([
-      {
+    expect(result.diagnostics.map(({ kind, message }) => ({ kind, message }))).toEqual(
+      ["!docs/keep/**", "!keep", "/!keep", "//!keep"].map((pattern, index) => ({
         kind: "invalid-setting",
-        message: 'ignore[1] must be a glob string; "!" negation is unsupported, found "!docs/keep/**"; ignoring it',
-      },
-      {
-        kind: "invalid-setting",
-        message: 'ignore[2] must be a glob string; "!" negation is unsupported, found "!keep"; ignoring it',
-      },
-    ]);
+        message: `ignore[${index + 1}] must be a glob string; "!" negation is unsupported, found "${pattern}"; ignoring it`,
+      })),
+    );
+  });
+
+  test("ignores a literal leading ! when it is escaped", async () => {
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries: []\nignore:\n  - "\\\\!draft.md"\n',
+      "!draft.md": "",
+      "final.md": "",
+    });
+
+    const result = await new Loader(root).load();
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.settings.ignore).toEqual(["\\!draft.md"]);
+    expect(result.files).toEqual(["/final.md"]);
+  });
+
+  test("does not read nested records that match ignore and still lists their directories", async () => {
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries: []\nignore:\n  - "vendor/**/*"\n  - "**/.contextrie"\n',
+      "vendor/.contextrie": "purpose: [broken\n",
+      "vendor/lib.js": "",
+      "src/.contextrie": "purpose: Source.\nentries: []\n",
+      "src/a.ts": "",
+    });
+
+    const result = await new Loader(root).load();
+
+    expect(result.diagnostics).toEqual([]);
+    expect([...result.records.keys()]).toEqual(["/"]);
+    expect(result.directories).toEqual(["/", "/src/", "/vendor/"]);
+    expect(result.files).toEqual(["/src/a.ts"]);
   });
 
   test("reads a record that starts with a byte order mark", async () => {
     const root = await fixture({
-      ".contextrie": "﻿ignore:\n  - dist\nmirror:\n  - AGENTS.md: true\npurpose: Root.\nentries: []\n",
+      ".contextrie": "\uFEFFignore:\n  - dist\nmirror:\n  - AGENTS.md: true\npurpose: Root.\nentries: []\n",
       "dist/a.js": "",
-      "src/.contextrie": "﻿purpose: Source.\nentries: []\n",
+      "src/.contextrie": "\uFEFFpurpose: Source.\nentries: []\n",
     });
 
     const result = await new Loader(root).load();
@@ -255,6 +291,21 @@ describe("Loader.load", () => {
     expect(result.files).toEqual([]);
     expect(Object.keys(result.records.get("/") ?? {})).toEqual(["ignore", "mirror", "purpose", "entries"]);
     expect(result.records.get("/src/")).toEqual({ purpose: "Source.", entries: [] });
+  });
+
+  test("keeps the last value of a duplicated key without a diagnostic, as Bun's parser does", async () => {
+    const root = await fixture({
+      ".contextrie": "purpose: First.\nentries: []\nignore:\n  - dist\nignore:\n  - build\npurpose: Second.\n",
+      "build/a.js": "",
+      "dist/b.js": "",
+    });
+
+    const result = await new Loader(root).load();
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.records.get("/")?.purpose).toBe("Second.");
+    expect(result.settings.ignore).toEqual(["build"]);
+    expect(result.files).toEqual(["/dist/b.js"]);
   });
 
   test("reports root settings that are not sequences", async () => {
@@ -291,6 +342,7 @@ describe("Loader.load", () => {
   test("rejects records whose top level is not a mapping", async () => {
     const root = await fixture({
       "empty/.contextrie": "",
+      "multi/.contextrie": "purpose: First.\nentries: []\n---\npurpose: Second.\nentries: []\n",
       "scalar/.contextrie": "just a sentence\n",
       "sequence/.contextrie": "- purpose: Wrong shape.\n",
     });
@@ -307,6 +359,12 @@ describe("Loader.load", () => {
       },
       {
         kind: "not-mapping",
+        record: "/multi/",
+        path: "/multi/.contextrie",
+        message: "expected a mapping at the top level, found a sequence or several YAML documents",
+      },
+      {
+        kind: "not-mapping",
         record: "/scalar/",
         path: "/scalar/.contextrie",
         message: "expected a mapping at the top level, found string",
@@ -315,7 +373,7 @@ describe("Loader.load", () => {
         kind: "not-mapping",
         record: "/sequence/",
         path: "/sequence/.contextrie",
-        message: "expected a mapping at the top level, found a sequence",
+        message: "expected a mapping at the top level, found a sequence or several YAML documents",
       },
     ]);
   });
@@ -395,6 +453,7 @@ describe("entryItems", () => {
         null,
         { "a.md": "A.", "b.md": "B." },
         { "tools/": "A directory described in its parent." },
+        { "d.md": null },
         {
           "c.md": {
             description: 7,
@@ -417,6 +476,7 @@ describe("entryItems", () => {
         terms: [],
         references: [],
       },
+      { name: "d.md", kind: "file", path: "/d.md", terms: [], references: [] },
       { name: "c.md", kind: "file", path: "/c.md", terms: ["kept"], references: [{ path: "/ok.md" }] },
     ]);
   });
@@ -424,6 +484,46 @@ describe("entryItems", () => {
   test("returns no items when entries is missing or not a sequence", () => {
     expect(entryItems("/", { purpose: "No entries." } as DirectoryRecord)).toEqual([]);
     expect(entryItems("/", { purpose: "Wrong.", entries: "a.md" } as unknown as DirectoryRecord)).toEqual([]);
+  });
+
+  test("a directory item's path is the key of its own record", async () => {
+    const root = await fixture({
+      ".contextrie": "purpose: Root.\nentries:\n  - README.md: Overview.\n  - src/\n",
+      "README.md": "",
+      "src/.contextrie": "purpose: Source.\nentries: []\n",
+    });
+    const { records } = await new Loader(root).load();
+    const rootRecord = records.get("/");
+    if (!rootRecord) throw new Error("the root record did not load");
+
+    // Narrowing on kind makes item.path a DirectoryPath, so tsc accepts it as a records key.
+    const childPurposes = entryItems("/", rootRecord).flatMap((item) =>
+      item.kind === "directory" ? [records.get(item.path)?.purpose] : [],
+    );
+
+    expect(childPurposes).toEqual(["Source."]);
+  });
+});
+
+describe("ignoreMatcher", () => {
+  test("matches repository-rooted paths without their leading slash", () => {
+    const ignored = ignoreMatcher(["/dist", "*.log", "**/generated/**", "vendor/**/*"]);
+
+    expect(ignored("/dist/")).toBe(true);
+    expect(ignored("/dist")).toBe(true);
+    expect(ignored("/src/dist/")).toBe(false);
+    expect(ignored("/top.log")).toBe(true);
+    expect(ignored("/src/deep.log")).toBe(false);
+    expect(ignored("/src/generated/")).toBe(true);
+    expect(ignored("/vendor/")).toBe(false);
+    expect(ignored("/vendor/.contextrie")).toBe(true);
+    expect(ignoreMatcher([])("/anything")).toBe(false);
+  });
+
+  test("rejects negated patterns, including behind leading slashes", () => {
+    for (const pattern of ["!keep", "/!keep", "//!keep"]) {
+      expect(() => ignoreMatcher([pattern])).toThrow(`Negated ignore patterns are unsupported: ${pattern}`);
+    }
   });
 });
 
