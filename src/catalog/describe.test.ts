@@ -165,6 +165,30 @@ describe("describeFile", () => {
     );
   });
 
+  test("replaces an entry whose block scalar has lines starting with #", () => {
+    const source = lines(
+      "purpose: Docs.",
+      "entries:",
+      "  - a.md:",
+      "      description: |",
+      "        Text.",
+      "        # Part of the description, not a comment.",
+      "  # A comment between entries stays.",
+      "  - b.md: B.",
+    );
+
+    expect(describeFile(source, "a.md", "New.")).toBe(
+      lines("purpose: Docs.", "entries:", "  - a.md: New.", "  # A comment between entries stays.", "  - b.md: B."),
+    );
+  });
+
+  test("keeps a leading byte order mark and finds the first key after it", () => {
+    expect(describeFile("﻿entries: []\npurpose: Docs.\n", "a.md", "A.")).toBe(
+      "﻿entries:\n  - a.md: A.\npurpose: Docs.\n",
+    );
+    expect(addPointer("﻿entries:\n  - a.md: A.\n", "src")).toBe("﻿entries:\n  - a.md: A.\n  - src/\n");
+  });
+
   test("keeps CRLF line endings", () => {
     const source = "purpose: Docs.\r\nentries:\r\n  - a.md: A.\r\n";
 
@@ -234,6 +258,18 @@ describe("describeDirectory", () => {
     );
     expect(describeDirectory(source, "New purpose.", [])).toBe(
       lines("# Docs record.", "purpose: New purpose.", "", "# Terms below.", "entries:", "  - a.md: A."),
+    );
+  });
+
+  test("replaces a block scalar purpose including its lines that start with #", () => {
+    expect(describeDirectory(lines("purpose: |", "  Text.", "  # not a comment", "", "# Real comment.", "entries: []"), "New.")).toBe(
+      lines("purpose: New.", "", "# Real comment.", "entries: []"),
+    );
+  });
+
+  test("keeps a leading byte order mark and replaces the purpose after it", () => {
+    expect(describeDirectory("﻿purpose: P.\nentries: []\n", "New.", ["t"])).toBe(
+      "﻿purpose: New.\nterms: [t]\nentries: []\n",
     );
   });
 

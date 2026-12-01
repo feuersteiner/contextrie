@@ -5,7 +5,8 @@ import { YAML } from "bun";
  *
  * Each edit splices only the lines it changes: the replaced or appended entry, or the top-level
  * `purpose` and `terms` keys. Every other line, comments and blank lines included, is kept
- * byte-for-byte; line endings follow the file. Comments inside a replaced entry or key are dropped.
+ * byte-for-byte; line endings and a leading byte order mark follow the file. Comments inside a replaced
+ * entry or key, including indented comments right after it, are dropped.
  * The edited text is parsed again and must equal the intended record, so an unsupported layout
  * throws instead of being written.
  */
@@ -24,6 +25,18 @@ const isContent = (line: string): boolean => {
 };
 
 const isDash = (text: string): boolean => text === "-" || text.startsWith("- ");
+
+/**
+ * A non-blank line indented deeper than `column` belongs to the value above it, even when it starts
+ * with `#`: a block scalar keeps such a line as text.
+ */
+const isNestedUnder = (line: string, column: number): boolean => line.trim() !== "" && indentOf(line) > column;
+
+const BYTE_ORDER_MARK = "\uFEFF";
+
+/** Edit the text after a leading byte order mark, which the loader strips as well, and keep the mark. */
+const keepingMark = (source: string, edit: (text: string) => string): string =>
+  source.startsWith(BYTE_ORDER_MARK) ? `${BYTE_ORDER_MARK}${edit(source.slice(1))}` : edit(source);
 
 /** True when `text` reads back as the same string without quotes. */
 const isPlain = (text: string, flow: boolean): boolean =>
@@ -83,15 +96,20 @@ const split = (text: string): Text => {
   return { eol, lines: text.split(eol) };
 };
 
-/** The lines of a top-level key, from its key line to its last content line. */
+/**
+ * The lines of a top-level key, from its key line to its last indented line or column-0 sequence item.
+ * Blank lines and column-0 comments after it stay outside the span.
+ */
 const topLevelSpan = (lines: string[], key: string): { start: number; end: number } | undefined => {
   const start = lines.findIndex((line) => line === `${key}:` || line.startsWith(`${key}: `) || line.startsWith(`${key}:\t`));
   if (start < 0) return undefined;
   let end = start;
   for (let index = start + 1; index < lines.length; index++) {
     const line = lines[index] ?? "";
-    if (!isContent(line)) continue;
-    if (indentOf(line) === 0 && !isDash(line)) break;
+    if (!isNestedUnder(line, 0)) {
+      if (!isContent(line)) continue;
+      if (!isDash(line)) break;
+    }
     end = index;
   }
   return { start, end };
@@ -133,7 +151,8 @@ const sequenceItems = (lines: string[], span: { start: number; end: number }, en
   let indent: number | undefined;
   for (let index = span.start + 1; index <= span.end; index++) {
     const line = lines[index] ?? "";
-    if (!isContent(line)) continue;
+    // A comment at or left of the item column belongs to no item; deeper lines belong to the item above.
+    if (!isContent(line) && (indent === undefined || !isNestedUnder(line, indent))) continue;
     const at = indentOf(line);
     indent ??= at;
     if (at === indent && isDash(line.slice(at))) {
@@ -147,7 +166,7 @@ const sequenceItems = (lines: string[], span: { start: number; end: number }, en
   const parsed = items.map(({ start, end }) => {
     const text = lines
       .slice(start, end + 1)
-      .map((line) => (isContent(line) ? line.slice(indent) : ""))
+      .map((line) => (isContent(line) || isNestedUnder(line, indent ?? 0) ? line.slice(indent) : ""))
       .join("\n");
     const value: unknown = YAML.parse(text);
     return Array.isArray(value) && value.length === 1 ? value[0] : Symbol("unparsed");
@@ -216,16 +235,18 @@ const withTerms = (metadata: Mapping, terms: string[] | undefined): Mapping => {
  * description is written as `- name: description`.
  */
 export const describeFile = (source: string, name: string, description: string, terms?: string[]): string =>
-  setEntry(source, name, (existing) => {
-    const current = isMapping(existing) && isMapping(existing[name]) ? existing[name] : {};
-    const { description: _replaced, terms: kept, ...others } = withTerms(current, terms);
-    const value = { description, ...(kept === undefined ? {} : { terms: kept }), ...others };
-    return { [name]: Object.keys(value).length === 1 ? description : value };
-  });
+  keepingMark(source, (text) =>
+    setEntry(text, name, (existing) => {
+      const current = isMapping(existing) && isMapping(existing[name]) ? existing[name] : {};
+      const { description: _replaced, terms: kept, ...others } = withTerms(current, terms);
+      const value = { description, ...(kept === undefined ? {} : { terms: kept }), ...others };
+      return { [name]: Object.keys(value).length === 1 ? description : value };
+    }),
+  );
 
 /** Add a `name/` pointer to the record text unless the directory is already listed. */
 export const addPointer = (source: string, name: string): string =>
-  setEntry(source, `${name}/`, (existing) => (existing === undefined ? `${name}/` : undefined));
+  keepingMark(source, (text) => setEntry(text, `${name}/`, (existing) => (existing === undefined ? `${name}/` : undefined)));
 
 /** Replace a top-level key's lines, or insert them at `at` when the key is missing. */
 const setTopLevel = (text: Text, record: Mapping, key: string, rendered: string[], at: () => number): void => {
@@ -243,17 +264,19 @@ export const describeDirectory = (source: string | undefined, description: strin
   if (source === undefined) {
     return `${nested({ ...withTerms({ purpose: description }, terms), entries: [] }, 0).join("\n")}\n`;
   }
-  const record = parseRecord(source);
-  const expected = withTerms({ ...record, purpose: description }, terms);
-  const text = split(source);
-  const firstKey = () => {
-    const index = text.lines.findIndex((line) => isContent(line) && indentOf(line) === 0 && !line.startsWith("---"));
-    return index < 0 ? text.lines.length : index;
-  };
-  setTopLevel(text, record, "purpose", keyed("purpose", description, 0), firstKey);
-  if (terms !== undefined) {
-    const afterPurpose = () => (topLevelSpan(text.lines, "purpose")?.end ?? -1) + 1;
-    setTopLevel(text, record, "terms", terms.length === 0 ? [] : keyed("terms", terms, 0), afterPurpose);
-  }
-  return verified(text, expected);
+  return keepingMark(source, (body) => {
+    const record = parseRecord(body);
+    const expected = withTerms({ ...record, purpose: description }, terms);
+    const text = split(body);
+    const firstKey = () => {
+      const index = text.lines.findIndex((line) => isContent(line) && indentOf(line) === 0 && !line.startsWith("---"));
+      return index < 0 ? text.lines.length : index;
+    };
+    setTopLevel(text, record, "purpose", keyed("purpose", description, 0), firstKey);
+    if (terms !== undefined) {
+      const afterPurpose = () => (topLevelSpan(text.lines, "purpose")?.end ?? -1) + 1;
+      setTopLevel(text, record, "terms", terms.length === 0 ? [] : keyed("terms", terms, 0), afterPurpose);
+    }
+    return verified(text, expected);
+  });
 };
