@@ -164,10 +164,10 @@ A root that cannot be read produces an `unreadable` finding and exits 1.
 `new Contextrie(root).refreshMirrors()` and `contextrie mirror` keep a generated `## Contextrie` section in each enabled mirror file in sync with the `.contextrie` record of the file's directory.
 
 ```bash
-contextrie mirror [--check] [root]
+contextrie mirror [--check] [--] [root]
 ```
 
-`root` defaults to the current directory. Without `--check`, the command rewrites out-of-date sections, prints one line per changed file and a summary such as `0 updated, 3 current.`, and exits 0. With `--check` it writes nothing, prints each stale or missing section, and exits 1 if there is one. Both modes exit 1 when a file fails or loading reports diagnostics, which are printed to stderr. Usage errors exit 2. `refreshMirrors({ check: true })` is the API form of `--check`.
+`root` defaults to the current directory. Arguments after `--` are roots, as with `validate`, so `--` comes before a root that starts with `-`. Without `--check`, the command rewrites out-of-date sections, prints one line per changed file and a summary such as `0 updated, 3 current.`, and exits 0. With `--check` it writes nothing, prints each stale or missing section, and exits 1 if there is one. Both modes exit 1 when a file fails or loading reports diagnostics, which are printed to stderr. Usage errors exit 2. `refreshMirrors({ check: true })` is the API form of `--check`.
 
 Targets:
 
@@ -179,8 +179,8 @@ Targets:
 Section bounds and preservation:
 
 - The section starts at a level-2 ATX heading whose text is exactly `Contextrie` (`## Contextrie`, optionally with a closing `##`). It runs to the next heading of level 1 or 2, or to the end of the file. That heading may be an ATX heading or a setext heading (a paragraph underlined with `=` or `-`). A setext heading starts at the first line of its paragraph. A setext `Contextrie` heading never starts a section.
-- The scan follows CommonMark at the top level. A heading may be indented up to three spaces, and lines indented four spaces or more are not headings. Lines inside backtick or tilde fenced code blocks are never headings. Neither are lines inside HTML blocks that end at a marker, even across blank lines: comments (`<!--` to `-->`), `<pre>`, `<script>`, `<style>` and `<textarea>` up to their closing tag, `<?` to `?>`, `<![CDATA[` to `]]>`, and `<!X` declarations up to `>`. Lines end at LF, CRLF or a lone CR. A blank line contains only spaces and tabs, so a line holding a no-break space is not blank. A line of three or more `-`, `*` or `_` characters, optionally separated by spaces or tabs, is a thematic break that ends the paragraph above it. The exception is `---` and longer runs of `-` without spaces, which underline a paragraph directly above them into a setext heading. A `-` or `--` line is not a thematic break.
-- Everything outside the section is kept byte for byte. Everything inside it, including manual edits, is replaced. A blank line separates the section from the heading after it. The section uses the file's line ending (CRLF when the first line ends in CRLF), and a UTF-8 byte order mark is kept.
+- The scan follows CommonMark at the top level. A heading may be indented up to three spaces, and lines indented four columns or more are not headings. A tab advances to the next multiple of four columns. A code fence that opens right after a list item's marker (`` - ```md ``) belongs to that item, and a less indented non-blank line ends the item and the fence. Lines inside backtick or tilde fenced code blocks are never headings. Neither are lines inside HTML blocks that end at a marker, even across blank lines: comments (`<!--` to `-->`), `<pre>`, `<script>`, `<style>` and `<textarea>` up to their closing tag, `<?` to `?>`, `<![CDATA[` to `]]>`, and `<!X` declarations up to `>`. Lines end at LF, CRLF or a lone CR. A blank line contains only spaces and tabs, so a line holding a no-break space is not blank. A line of three or more `-`, `*` or `_` characters, optionally separated by spaces or tabs, is a thematic break that ends the paragraph above it. The exception is `---` and longer runs of `-` without spaces, which underline a paragraph directly above them into a setext heading. A `-` or `--` line is not a thematic break.
+- Everything outside the section is kept byte for byte. Everything inside it, including manual edits, is replaced. A blank line separates the section from the heading after it. The section, and any line endings added before an appended section, use the file's first line ending: LF, CRLF or a lone CR. A UTF-8 byte order mark is kept.
 - Refreshing is idempotent: a file that already matches is not written and is reported as current.
 - Mirror refuses rather than guesses. The file is left untouched and reported as a failure, with a line number where one applies, when:
   - it has more than one `## Contextrie` section;
@@ -189,6 +189,7 @@ Section bounds and preservation:
   - inside the section, an underline follows lines, back to the last blank line or block, that include a list item or block quote line (an empty one, or one holding a heading or HTML, included), a table row (`|`), an HTML line, or text followed by any of these, where the context or the Markdown flavor decides whether it makes a heading;
   - anywhere in the file, a code fence or HTML block opened with indentation, which may belong to a list item, is followed by a less indented non-blank line before it closes, closing lines included;
   - anywhere in the file, a code fence or HTML block that follows an HTML line with no blank line in between contains a blank line, because the HTML block may end there instead;
+  - a code fence that opens on a list item's marker line contains `## Contextrie`, or, while the section is open, a level-1 or level-2 heading or an underline, because context decides whether that line opens a list item and so a fence;
   - it is not valid UTF-8 or not a regular file (symbolic links are not followed);
   - it cannot be read or written.
 

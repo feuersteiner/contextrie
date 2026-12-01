@@ -14,7 +14,7 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `src/validate/`: the `Validate` command checks schema, duplicates, missing targets, and reference cycles, and includes the loader's diagnostics.
 - `src/loader/`: crawl the repository, parse `.contextrie` records and root settings, report load diagnostics, and normalize entries.
 - `cli/index.ts`: the `contextrie <command> [args]` dispatcher and its command registry.
-- `cli/mirror.ts`: the `contextrie mirror [--check] [root]` command.
+- `cli/mirror.ts`: the `contextrie mirror [--check] [--] [root]` command.
 - `cli/types.ts`: CLI command and IO types.
 - `cli/validate.ts`: the `contextrie validate [--] [root]` command.
 - `**/*.test.ts`: `bun test` files, colocated with the module they cover.
