@@ -191,6 +191,54 @@ describe("Search.find", () => {
     ]);
   });
 
+  test("expands a path again when a later citation adds words, so every word reaches the paths it cites", async () => {
+    const root = await fixture({
+      ".contextrie": lines(
+        "purpose: Root.",
+        "entries:",
+        "  - a.md:",
+        "      description: Xray notes.",
+        "      references:",
+        "        - path: /c.md",
+        "  - b.md:",
+        "      description: Yankee notes.",
+        "      references:",
+        "        - path: /d.md",
+        "  - c.md:",
+        "      description: Gamma.",
+        "      references:",
+        "        - path: /e.md",
+        "  - d.md:",
+        "      description: Delta.",
+        "      references:",
+        "        - path: /c.md",
+        "  - e.md: Echo.",
+      ),
+      "a.md": "",
+      "b.md": "",
+      "c.md": "",
+      "d.md": "",
+      "e.md": "",
+    });
+
+    const result = await new Search(root).find("xray yankee");
+
+    expect(result.candidates.map(({ path, score, reasons }) => ({ path, score, reasons }))).toEqual([
+      {
+        path: "/c.md",
+        score: 4,
+        reasons: [
+          { source: "reference", words: ["xray"], from: "/a.md" },
+          { source: "reference", words: ["yankee"], from: "/d.md" },
+        ],
+      },
+      { path: "/e.md", score: 4, reasons: [{ source: "reference", words: ["xray", "yankee"], from: "/c.md" }] },
+      { path: "/a.md", score: 3, reasons: [{ source: "description", words: ["xray"], text: "Xray notes." }] },
+      { path: "/b.md", score: 3, reasons: [{ source: "description", words: ["yankee"], text: "Yankee notes." }] },
+      { path: "/d.md", score: 2, reasons: [{ source: "reference", words: ["yankee"], from: "/b.md" }] },
+    ]);
+  });
+
   test("follows directory references, accepts a directory path without its trailing slash and drops missing targets", async () => {
     const root = await fixture({
       ".contextrie": lines("purpose: Root.", "entries:", "  - docs/", "  - policies/"),
@@ -349,6 +397,35 @@ describe("Search.find", () => {
     expect(result.words).toEqual(["(usd)", "$5"]);
     expect(result.candidates[0]?.passages).toEqual([{ line: 1, text: "cost (USD) is $5" }]);
     expect(result.candidates[0]?.score).toBe(2);
+  });
+
+  test("matches words whose lowercase form changes, such as U+0130, in purposes, descriptions and content", async () => {
+    const root = await fixture({
+      ".contextrie": lines("purpose: İstanbul office.", "entries:", "  - iade.md: İade politikası."),
+      "iade.md": lines("İade süresi 30 gün.", "i̇ade talebi"),
+    });
+    const iade = "İade".toLowerCase();
+    const istanbul = "İSTANBUL".toLowerCase();
+
+    const result = await new Search(root).find("İade İSTANBUL");
+
+    expect(iade).toBe("i̇ade");
+    expect(result.words).toEqual([iade, istanbul]);
+    expect(result.candidates).toEqual([
+      {
+        path: "/iade.md",
+        score: 4,
+        reasons: [
+          { source: "description", words: [iade], text: "İade politikası." },
+          { source: "content", words: [iade], lines: 2 },
+        ],
+        passages: [
+          { line: 1, text: "İade süresi 30 gün." },
+          { line: 2, text: "i̇ade talebi" },
+        ],
+      },
+      { path: "/", score: 3, reasons: [{ source: "purpose", words: [istanbul], text: "İstanbul office." }], passages: [] },
+    ]);
   });
 
   test("returns no candidates when nothing matches and passes load diagnostics through", async () => {
