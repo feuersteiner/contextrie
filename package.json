@@ -3,6 +3,13 @@
   "version": "1.0.0",
   "module": "index.ts",
   "type": "module",
+  "bin": {
+    "contextrie": "cli/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
   "devDependencies": {
     "@types/bun": "latest"
   },
