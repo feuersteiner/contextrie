@@ -5,20 +5,24 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 ## Layout
 
 - `index.ts`: public runtime exports.
-- `types.ts`: public type-only exports from `src/types.ts`.
+- `types.ts`: public type-only exports from `src/types.ts` and feature `types.ts` modules.
 - `src/types.ts`: dependency-free shared record types.
-- `src/index.ts`: the empty `Contextrie` main class.
+- `src/index.ts`: the `Contextrie` main class; it takes a repository root and delegates to feature command classes.
 - `src/catalog/`: ingestion and placement, descriptions and record maintenance, and change assessment.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
 - `src/mirror/`: refresh generated sections while preserving handwritten text.
 - `src/validate/`: check schema, duplicates, missing targets, and cycles.
-- `src/loader/`: load and parse inputs.
-- `cli/index.ts`: placeholder CLI entry point; no working CLI exists yet.
+- `src/loader/`: crawl the repository, parse `.contextrie` records and root settings, report load diagnostics, and normalize entries.
+- `cli/index.ts`: the `contextrie <command> [args]` dispatcher and its command registry.
+- `cli/types.ts`: CLI command and IO types.
+- `**/*.test.ts`: `bun test` files, colocated with the module they cover.
 
-Feature directories currently contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; their runtime handling remains unimplemented.
+Feature directories other than `src/loader/` still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
+
+Add a CLI command as `cli/<command>.ts` exporting `run(args, io)`, which returns the exit code, and register it with one line in the `commands` object in `cli/index.ts`. Exit 0 on success, 1 on failure and 2 on a usage error.
 
 ## Development
 
-Use Bun and TypeScript. Install dependencies with `bun install`; `bun run index.ts` only loads the scaffold. Run `./node_modules/.bin/tsc --noEmit` for type checking and `git diff --check` before committing. No package scripts or tests exist yet.
+Use Bun and TypeScript. Install dependencies with `bun install`. Run `bun test` for the tests, `bun run typecheck` (`tsc --noEmit`) for type checking, and `git diff --check` before committing. Put tests in a `*.test.ts` file beside the module they cover; build fixtures in temporary directories, and never call the network.
 
 Keep changes scoped to the requested work and keep README indexes aligned with the repository layout. Persist agreed design decisions in README.md or relevant scoped documentation as part of the changes, and present them for user review before committing. Commit and push only with explicit authorization.
