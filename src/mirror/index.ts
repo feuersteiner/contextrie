@@ -67,9 +67,14 @@ export const renderSection = (directory: DirectoryPath, record: DirectoryRecord)
     .join("\n\n")}\n`;
 };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+/** CommonMark line endings are LF, CRLF and a lone CR. */
+const LINE = /([^\r\n]*)(?:\r\n|\r|\n|$)/g;
+/** CommonMark blank lines contain only spaces and tabs. */
+const BLANK = /^[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/s;
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/s;
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 /** CommonMark HTML blocks that end at a marker, even across blank lines: raw text tags, comments, processing instructions, CDATA and declarations. */
 const MARKED_HTML: [start: RegExp, end: RegExp][] = [
   [/^ {0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
@@ -82,53 +87,71 @@ const MARKED_HTML: [start: RegExp, end: RegExp][] = [
 const CONTAINER_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)|>)/;
 const INDENTED = /^(?: {4}| {0,3}\t)/;
 
+/** The column of a line's first character other than a space or tab; a tab advances to the next multiple of four. */
+const indentation = (line: string): number => {
+  let column = 0;
+  for (const char of line) {
+    if (char === " ") column += 1;
+    else if (char === "\t") column += 4 - (column % 4);
+    else break;
+  }
+  return column;
+};
+
 /**
  * Locate every `## Contextrie` section: from a level-2 ATX heading whose text is `Contextrie` to the next ATX or setext
  * heading of level 1 or 2, or the end of the text. Lines inside fenced code and marked HTML blocks are never headings.
- * Throws instead of guessing when Markdown context decides whether a line is a heading that starts or ends a section.
+ * Throws instead of guessing when Markdown context decides whether a line is a heading that starts or ends a section,
+ * or whether a block is still open, which decides that for the lines after it.
  */
 const findSections = (text: string): { start: number; end: number }[] => {
   const sections: { start: number; end: number }[] = [];
   let open: number | undefined;
-  /** A fenced code block, or an HTML block that ends at a marker, with the indentation of its opening line. */
-  let block: { fence?: string; end?: RegExp; indent: number } | undefined;
+  /** A fenced code block, or an HTML block that ends at a marker: its opening line, indentation, and whether HTML preceded it. */
+  let block: { fence?: string; end?: RegExp; line: number; indent: number; afterHtml: boolean } | undefined;
   /** Inside lines that follow an HTML line before the next blank line, where CommonMark may continue an HTML block. */
   let html = false;
   /**
-   * The lines since the last blank line or block boundary. An underline makes a setext heading of a `plain` run,
-   * a thematic break or lazy text after a list item or quote (`container`), and is undecidable after HTML or a table row.
+   * The lines since the last blank line or block boundary. An underline makes a setext heading of a `plain` run;
+   * after a list item, quote, table row or HTML line, context and Markdown flavor decide.
    */
-  let run: { start: number; kind: "plain" | "container" | "ambiguous" } | undefined;
+  let run: { start: number; plain: boolean } | undefined;
   const close = (end: number) => {
     if (open !== undefined) sections.push({ start: open, end });
     open = undefined;
   };
-  let offset = 0;
-  for (const [index, raw] of text.split("\n").entries()) {
-    const start = offset;
-    offset += raw.length + 1;
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const refuse = (reason: string) => new Error(`line ${index + 1}: ${reason}`);
-    const atx = ATX_HEADING.exec(line);
-    const level = atx?.[1]?.length ?? 0;
-    // The optional closing sequence of `#` characters is not part of the heading text.
-    const isStart = level === 2 && (atx?.[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "") === "Contextrie";
-    const underline = SETEXT_UNDERLINE.test(line);
+  let number = 0;
+  for (const match of text.matchAll(LINE)) {
+    // The pattern matches once more, empty, at the end of the text.
+    if (match[0] === "") continue;
+    const start = match.index;
+    const line = match[1] ?? "";
+    number += 1;
+    const refuse = (reason: string) => new Error(`line ${number}: ${reason}`);
+    const blank = BLANK.test(line);
 
     if (block) {
-      // An indented block may sit in a list item that a less indented line ends, so that line may be a heading.
-      if ((open !== undefined || isStart) && (level === 1 || level === 2 || underline) && line.search(/\S/) < block.indent) {
-        throw refuse("a heading here may or may not end the indented code fence or HTML block above it; unindent the block");
+      // An indented block may sit in a list item, which a less indented line ends; at the top level it continues.
+      if (!blank && indentation(line) < block.indent) {
+        throw refuse(
+          `this line is less indented than the code fence or HTML block opened on line ${block.line}, so it may or may not end that block; indent them consistently`,
+        );
+      }
+      // After an HTML line the block may be part of an HTML block, which a blank line ends.
+      if (blank && block.afterHtml) {
+        throw refuse(
+          `the code fence or HTML block opened on line ${block.line} directly follows HTML, so this blank line may or may not end it; add a blank line before line ${block.line}`,
+        );
       }
       const [, marker = "", info = ""] = FENCE.exec(line) ?? [];
       // A closing fence uses the opening character, is at least as long, and has nothing after it.
       const closesFence =
-        block.fence !== undefined && marker.charAt(0) === block.fence.charAt(0) && marker.length >= block.fence.length && !info.trim();
+        block.fence !== undefined && marker.charAt(0) === block.fence.charAt(0) && marker.length >= block.fence.length && BLANK.test(info);
       if (closesFence || block.end?.test(line)) block = undefined;
       run = undefined;
       continue;
     }
-    if (!line.trim()) {
+    if (blank) {
       run = undefined;
       html = false;
       continue;
@@ -136,41 +159,50 @@ const findSections = (text: string): { start: number; end: number }[] => {
     const [, marker = "", info = ""] = FENCE.exec(line) ?? [];
     // A backtick fence's info string cannot contain a backtick.
     if (marker && !(marker.startsWith("`") && info.includes("`"))) {
-      block = { fence: marker, indent: line.search(/\S/) };
+      block = { fence: marker, line: number, indent: indentation(line), afterHtml: html };
       run = undefined;
       continue;
     }
     const marked = MARKED_HTML.find(([opening]) => opening.test(line));
     if (marked) {
-      if (!marked[1].test(line)) block = { end: marked[1], indent: line.search(/\S/) };
+      if (!marked[1].test(line)) block = { end: marked[1], line: number, indent: indentation(line), afterHtml: html };
       run = undefined;
       continue;
     }
+    const atx = ATX_HEADING.exec(line);
     if (atx) {
-      if (level <= 2) {
+      if ((atx[1] ?? "").length <= 2) {
         // After an HTML line this may be HTML rather than a heading; ending the section here anyway only keeps more text.
         close(start);
+        // The optional closing sequence of `#` characters is not part of the heading text.
+        const isStart = atx[1] === "##" && (atx[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "") === "Contextrie";
         if (isStart && html) throw refuse('"## Contextrie" follows HTML without a blank line, so it may be part of the HTML; add a blank line before it');
         if (isStart) open = start;
       }
       run = undefined;
       continue;
     }
-    if (underline && run) {
-      if (run.kind === "plain") close(run.start);
-      else if (run.kind === "ambiguous" && open !== undefined) {
-        throw refuse("this underline may or may not make a heading of the lines above it; add a blank line before them or use an ATX heading");
+    if (SETEXT_UNDERLINE.test(line) && run) {
+      if (run.plain) close(run.start);
+      else if (open !== undefined) {
+        throw refuse(
+          "this underline follows a list item, quote, table row or HTML line, so it may or may not make a heading; add a blank line before the heading text or use an ATX heading",
+        );
       }
       run = undefined;
       continue;
     }
-    // Without a paragraph, `---` is a thematic break and an indented line is code, while `===` starts a paragraph.
-    if (!run && (INDENTED.test(line) || (underline && line.trim().startsWith("-")))) continue;
+    // A thematic break ends a paragraph; `-` and `--` are not thematic breaks.
+    if (THEMATIC_BREAK.test(line)) {
+      run = undefined;
+      continue;
+    }
+    // Without a paragraph to continue, an indented line is code.
+    if (!run && INDENTED.test(line)) continue;
     if (/^ {0,3}</.test(line)) html = true;
-    const ambiguous = html || /^ {0,3}\|/.test(line);
-    const container = CONTAINER_START.test(line);
-    if (!run) run = { start, kind: ambiguous ? "ambiguous" : container ? "container" : "plain" };
-    else if (run.kind === "plain" && (ambiguous || container)) run.kind = "ambiguous";
+    const plain = !html && !CONTAINER_START.test(line) && !/^ {0,3}\|/.test(line);
+    if (!run) run = { start, plain };
+    else if (!plain) run.plain = false;
   }
   if (block?.fence !== undefined) throw new Error("the file ends inside an unclosed code fence; close it so the section can be found");
   if (block) throw new Error("the file ends inside an unclosed HTML block; close it so the section can be found");

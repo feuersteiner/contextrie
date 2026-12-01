@@ -195,15 +195,15 @@ describe("placeSection", () => {
     );
   });
 
-  test("thematic breaks, lazy list or quote text, code and lone `===` lines are not headings", () => {
+  test("thematic breaks, indented code and lone `===` or `--` lines are not headings", () => {
     const stale = [
       "## Contextrie",
       "",
       "---",
-      "- item",
-      "---",
-      "> quote",
-      "===",
+      "* * *",
+      "Text",
+      "- - -",
+      "___",
       "",
       "    indented code",
       "---",
@@ -213,6 +213,34 @@ describe("placeSection", () => {
       "",
     ].join("\n");
     expect(placeSection(`${stale}## Next\nkept\n`, SECTION).text).toBe(`${SECTION}\n## Next\nkept\n`);
+
+    // A thematic break ends the lines above it, so a paragraph after it can still be a setext heading.
+    expect(placeSection("## Contextrie\n\nold\n\n* * *\nAppendix\n--------\nHandwritten appendix.\n", SECTION).text).toBe(
+      `${SECTION}\nAppendix\n--------\nHandwritten appendix.\n`,
+    );
+    // `--` is paragraph text, not a thematic break, so an underline below it makes a heading.
+    expect(placeSection("## Contextrie\n\nold\n\n--\nAppendix\n--------\nkept\n", SECTION).text).toBe(
+      `${SECTION}\n--\nAppendix\n--------\nkept\n`,
+    );
+    expect(placeSection("## Contextrie\n\nold\n\n--\n===\nkept\n", SECTION).text).toBe(`${SECTION}\n--\n===\nkept\n`);
+  });
+
+  test("follows CommonMark line endings, blank lines and heading text", () => {
+    // A no-break space is not blank, so it does not separate a paragraph from its underline.
+    expect(placeSection("## Contextrie\n\nold\n\nAppendix\n\u00a0\n--------\nkept\n", SECTION).text).toBe(
+      `${SECTION}\nAppendix\n\u00a0\n--------\nkept\n`,
+    );
+    // A line separator inside a heading is part of its text.
+    expect(placeSection("## Contextrie\n\nold\n\n## Hand\u2028written\nkept\n", SECTION).text).toBe(
+      `${SECTION}\n## Hand\u2028written\nkept\n`,
+    );
+    // A lone carriage return ends a line.
+    expect(placeSection("## Contextrie\n\nold\n\nAppendix\r--------\rkept\n", SECTION).text).toBe(
+      `${SECTION}\nAppendix\r--------\rkept\n`,
+    );
+    // A line separator in a fence's info string still opens the fence.
+    const fenced = "```js\u2028x\n## Contextrie\n```\n";
+    expect(placeSection(fenced, SECTION)).toEqual({ text: `${fenced}\n${SECTION}`, found: false });
   });
 
   test("ignores headings inside HTML blocks that end at a marker", () => {
@@ -236,21 +264,81 @@ describe("placeSection", () => {
   test("refuses instead of guessing whether a line is a heading", () => {
     // An unclosed comment may hide the heading and everything after it.
     expect(() => placeSection("<!--\n## Contextrie\n", SECTION)).toThrow("the file ends inside an unclosed HTML block");
-    // CommonMark may continue an HTML block through the heading line.
+    // CommonMark may continue an HTML block through the heading line, even several lines after the HTML.
     expect(() => placeSection("<div>\n## Contextrie\n</div>\n", SECTION)).toThrow('line 2: "## Contextrie" follows HTML');
-    // After HTML, a table row, or text followed by a list item, an underline may or may not make a heading.
-    for (const lines of ["<b>Install</b> now", "| a |", "Text\n2. not a list"]) {
-      expect(() => placeSection(`## Contextrie\n\n${lines}\n---\nkept\n`, SECTION)).toThrow(
-        "this underline may or may not make a heading",
+    expect(() => placeSection("<div>\ntext\n## Contextrie\n", SECTION)).toThrow('line 3: "## Contextrie" follows HTML');
+    // After a list item, a quote, a table row, HTML, or text followed by a list item, an underline may or may not make a heading.
+    for (const lines of [
+      "- item",
+      "> quote",
+      "-\nAppendix",
+      "*\nAppendix",
+      "1.\nAppendix",
+      ">\nAppendix",
+      "- # h\nAppendix",
+      "- <!-- c -->\nAppendix",
+      "<b>Install</b> now",
+      "| a |",
+      "Text\n2. not a list",
+    ]) {
+      expect(() => placeSection(`## Contextrie\n\nold\n\n${lines}\n---\nkept\n`, SECTION)).toThrow(
+        "this underline follows a list item, quote, table row or HTML line, so it may or may not make a heading",
       );
     }
-    // A less indented heading may end an indented fence that belongs to a list item.
-    expect(() => placeSection("## Contextrie\n\n- item\n  ```\n## Next\n  ```\n", SECTION)).toThrow(
-      "line 5: a heading here may or may not end the indented code fence or HTML block above it",
-    );
     // Away from a section the same lines are left alone.
-    const elsewhere = "<b>x</b> y\n---\n\n- item\n  ```\n# Title\n  ```\n";
+    const elsewhere = "<b>x</b> y\n---\n\n- item\n---\n";
     expect(placeSection(elsewhere, SECTION)).toEqual({ text: `${elsewhere}\n${SECTION}`, found: false });
+  });
+
+  test("refuses when an indented block may end at a less indented line", () => {
+    // A fence opened in a list item ends with the item in CommonMark, but would run on at the top level.
+    const listFence = [
+      "## Contextrie",
+      "",
+      "old",
+      "",
+      "- Example:",
+      "  ```",
+      "  code",
+      "",
+      "Text after.",
+      "",
+      "```",
+      "plain code",
+      "```",
+      "",
+      "## Handwritten",
+      "",
+      "Prose.",
+      "",
+    ].join("\n");
+    expect(() => placeSection(listFence, SECTION)).toThrow(
+      "line 9: this line is less indented than the code fence or HTML block opened on line 6",
+    );
+    // The same holds for a less indented closing fence or comment end, a heading, and a `## Contextrie` with no section open.
+    for (const text of [
+      "## Contextrie\n\n- item\n  ```\n  code\n```\n",
+      "## Contextrie\n\n- item\n  <!--\n-->\n\n## Handwritten\n",
+      "## Contextrie\n\n- item\n  ```\n## Next\n  ```\n",
+      "- item\n  ```\n## Contextrie\n  ```\n",
+      "- x\n  ```\n  code\n\n```\n## Contextrie\n```\n",
+    ]) {
+      expect(() => placeSection(text, SECTION)).toThrow("is less indented than the code fence or HTML block opened on line");
+    }
+    // A consistently indented block is fine.
+    const indented = "- item\n  ```\n  ## Contextrie\n\n  ```\n";
+    expect(placeSection(indented, SECTION)).toEqual({ text: `${indented}\n${SECTION}`, found: false });
+  });
+
+  test("refuses when a block that directly follows HTML spans a blank line", () => {
+    const divFence = "## Contextrie\n\nold\n\n<div>\n```\n</div>\n\n## Handwritten\n\nProse.\n\n```\nx\n```\n";
+    expect(() => placeSection(divFence, SECTION)).toThrow(
+      "line 8: the code fence or HTML block opened on line 6 directly follows HTML, so this blank line may or may not end it",
+    );
+    expect(() => placeSection("<div>\n<!--\n\n## Contextrie\n-->\n", SECTION)).toThrow("opened on line 2 directly follows HTML");
+    // Closed before any blank line, both readings agree.
+    const closed = "<details><summary>Example</summary>\n```\n## Contextrie\n```\n</details>\n";
+    expect(placeSection(closed, SECTION)).toEqual({ text: `${closed}\n${SECTION}`, found: false });
   });
 
   test("refuses to place a section when the file ends inside an unclosed fence", () => {
