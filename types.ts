@@ -18,3 +18,16 @@ export type {
   LoadResult,
   EntryItem,
 } from "./src/loader/types.ts";
+export type {
+  Passage,
+  FilePassages,
+  SkipReason,
+  SkippedFile,
+  FileError,
+  GrepResult,
+  MatchSource,
+  Reason,
+  Candidate,
+  FindOptions,
+  FindResult,
+} from "./src/search/types.ts";

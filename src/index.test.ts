@@ -24,3 +24,25 @@ test("Contextrie resolves its root and loads records through the loader", async 
   expect(result.diagnostics).toEqual([]);
   expect([...result.records.keys()]).toEqual(["/", "/src/"]);
 });
+
+test("Contextrie finds evidence through its search command", async () => {
+  root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
+  await writeFile(join(root, ".contextrie"), "purpose: Root.\nentries:\n  - notes.md: Refund notes.\n");
+  await writeFile(join(root, "notes.md"), "refund\n");
+
+  const contextrie = new Contextrie(root);
+
+  expect(contextrie.search.loader.root).toBe(root);
+  const result = await contextrie.find("refund", { passages: 0 });
+  expect(result.candidates).toEqual([
+    {
+      path: "/notes.md",
+      score: 4,
+      reasons: [
+        { source: "description", words: ["refund"], text: "Refund notes." },
+        { source: "content", words: ["refund"], lines: 1 },
+      ],
+      passages: [],
+    },
+  ]);
+});
