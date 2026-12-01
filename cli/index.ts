@@ -7,6 +7,7 @@ import type { CliIO, CommandRegistration } from "./types.ts";
  *   validate: { summary: "Check records for errors.", load: () => import("./validate.ts") },
  */
 export const commands: Record<string, CommandRegistration> = {
+  validate: { summary: "Check records for errors and reference cycles.", load: () => import("./validate.ts") },
   mirror: { summary: "Refresh generated ## Contextrie sections in mirror files.", load: () => import("./mirror.ts") },
 };
 

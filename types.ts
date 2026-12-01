@@ -18,4 +18,5 @@ export type {
   LoadResult,
   EntryItem,
 } from "./src/loader/types.ts";
+export type { ValidationFindingKind, ValidationFinding, ValidationResult } from "./src/validate/types.ts";
 export type { MirrorOptions, MirrorChange, MirrorFailure, MirrorResult } from "./src/mirror/types.ts";

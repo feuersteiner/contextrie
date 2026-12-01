@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { main } from "./index.ts";
+import { commands, main } from "./index.ts";
 import type { CliIO, CommandRegistration } from "./types.ts";
 
 const cli = join(import.meta.dir, "index.ts");
@@ -30,6 +30,7 @@ describe("contextrie CLI", () => {
       expect(code).toBe(0);
       expect(stderr).toBe("");
       expect(stdout).toContain("Usage: contextrie <command> [args]");
+      for (const name of Object.keys(commands)) expect(stdout).toContain(`  ${name}  `);
       expect(stdout).toMatch(/^ {2}mirror +Refresh generated ## Contextrie sections/m);
     }
     const empty = capture();
