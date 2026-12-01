@@ -31,14 +31,18 @@ export interface LoadResult {
   diagnostics: LoadDiagnostic[];
 }
 
-/** One record entry normalized for iteration. */
-export interface EntryItem {
+interface EntryItemFields {
   /** The child name on disk, without a trailing slash. */
   name: string;
-  kind: "file" | "directory";
-  /** Repository-rooted path; directories end in `/` and match their record key. */
-  path: ReferencePath;
   description?: string;
   terms: string[];
   references: Reference[];
 }
+
+/**
+ * One record entry normalized for iteration. Narrow on `kind`: a directory's `path` ends in `/`
+ * and is the key of its own record, so `records.get(item.path)` type-checks.
+ */
+export type EntryItem =
+  | (EntryItemFields & { kind: "file"; path: ReferencePath })
+  | (EntryItemFields & { kind: "directory"; path: DirectoryPath });

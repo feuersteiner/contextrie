@@ -131,6 +131,57 @@ describe("contextrie find", () => {
     expect(stderr).toStartWith("contextrie find: /broken/.contextrie: syntax: ");
   });
 
+  test("exits 1 for any load diagnostic, such as an invalid root setting", async () => {
+    const root = await fixture({ ".contextrie": "purpose: Root.\nentries: []\nignore: dist\n", "a.md": "refund\n" });
+
+    const { stdout, stderr, code } = await find(root, "refund");
+
+    expect(code).toBe(1);
+    expect(stdout).toStartWith("/a.md (score 1)\n");
+    expect(stderr).toBe("contextrie find: /.contextrie: invalid-setting: ignore must be a sequence, found \"dist\"; ignoring it\n");
+  });
+
+  test("keeps multi-line record text and passages on one line in text output and unchanged in JSON", async () => {
+    const root = await fixture({
+      ".contextrie": [
+        "purpose: Root.",
+        "entries:",
+        "  - a.md:",
+        "      description: |",
+        "        Refund rules.",
+        "        /fake.md (score 99)",
+        "      references:",
+        "        - path: /b.md",
+        "          why: |-",
+        "            Refund deadline.",
+        "              /fake.md (score 98)",
+        "",
+      ].join("\n"),
+      "a.md": "",
+      "b.md": "\tindented\rrefund   here\n",
+    });
+
+    const text = await find(root, "refund");
+    const json = JSON.parse((await find(root, "refund", "--json")).stdout);
+
+    expect(text.code).toBe(0);
+    expect(text.stdout).toBe(
+      [
+        "/a.md (score 3)",
+        "  description: Refund rules. /fake.md (score 99)",
+        "",
+        "/b.md (score 3)",
+        "  reference from /a.md: Refund deadline. /fake.md (score 98)",
+        "  content: 1 matching line",
+        "    1: indented refund here",
+        "",
+      ].join("\n"),
+    );
+    expect(json.candidates[0].reasons[0].text).toBe("Refund rules.\n/fake.md (score 99)\n");
+    expect(json.candidates[1].reasons[0].why).toBe("Refund deadline.\n  /fake.md (score 98)");
+    expect(json.candidates[1].passages[0].text).toBe("\tindented\rrefund   here");
+  });
+
   // Root can read any file, so the permission fixture only works for other users.
   test.skipIf(process.getuid?.() === 0)("exits 1 and reports files that cannot be read", async () => {
     const root = await fixture({ ".contextrie": "purpose: Root.\nentries: []\n", "a.md": "refund\n", "locked.md": "refund\n" });
