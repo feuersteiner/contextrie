@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Contextrie } from "../src/index.ts";
@@ -129,6 +129,21 @@ describe("contextrie find", () => {
     expect(code).toBe(1);
     expect(stdout).toStartWith("/a.md (score 1)\n");
     expect(stderr).toStartWith("contextrie find: /broken/.contextrie: syntax: ");
+  });
+
+  // Root can read any file, so the permission fixture only works for other users.
+  test.skipIf(process.getuid?.() === 0)("exits 1 and reports files that cannot be read", async () => {
+    const root = await fixture({ ".contextrie": "purpose: Root.\nentries: []\n", "a.md": "refund\n", "locked.md": "refund\n" });
+    await chmod(join(root, "locked.md"), 0o000);
+
+    const text = await find(root, "refund");
+    const json = await find(root, "refund", "--json");
+
+    expect(text.code).toBe(1);
+    expect(text.stdout).toStartWith("/a.md (score 1)\n");
+    expect(text.stderr).toStartWith("contextrie find: /locked.md: EACCES");
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.stdout).errors).toMatchObject([{ path: "/locked.md" }]);
   });
 
   test("exits 2 on a missing or empty query and on an unknown option", async () => {
