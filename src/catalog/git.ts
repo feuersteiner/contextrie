@@ -46,8 +46,6 @@ const gitOutput = async (root: string, args: string[], input?: string): Promise<
   return run.stdout;
 };
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
 /**
  * Resolve `ref` to a full commit id in the work tree that contains `root`.
  * Returns the reason instead when git cannot run, `root` is outside a work tree, or `ref` names no commit.
@@ -57,7 +55,7 @@ export const resolveBase = async (root: string, ref: string): Promise<{ commit: 
   try {
     inside = await git(root, ["rev-parse", "--is-inside-work-tree"]);
   } catch (error) {
-    return { problem: `git could not run: ${messageOf(error)}` };
+    return { problem: `git could not run: ${error instanceof Error ? error.message : String(error)}` };
   }
   if (inside.code !== 0 || decoder.decode(inside.stdout).trim() !== "true") {
     const detail = inside.stderr.trim();

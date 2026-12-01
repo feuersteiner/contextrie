@@ -83,12 +83,6 @@ const split = (text: string): Text => {
   return { eol, lines: text.split(eol) };
 };
 
-/** Insert lines at the end, before the final empty line a trailing newline leaves. */
-const append = ({ lines }: Text, added: string[]): void => {
-  const at = lines.length > 0 && lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
-  lines.splice(at, 0, ...added);
-};
-
 /** The lines of a top-level key, from its key line to its last content line. */
 const topLevelSpan = (lines: string[], key: string): { start: number; end: number } | undefined => {
   const start = lines.findIndex((line) => line === `${key}:` || line.startsWith(`${key}: `) || line.startsWith(`${key}:\t`));
@@ -186,7 +180,9 @@ const setEntry = (source: string, key: string, next: (existing: unknown) => unkn
   const span = topLevelSpan(lines, "entries");
   if (!span) {
     if (record.entries !== undefined) throw unsupported("the entries key is not written as `entries:`");
-    append(text, ["entries:", ...sequenceItem(entry, 2)]);
+    // Append at the end, before the empty last line that a trailing newline leaves.
+    const at = lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
+    lines.splice(at, 0, "entries:", ...sequenceItem(entry, 2));
     return verified(text, expected);
   }
   const rest = (lines[span.start] ?? "").slice("entries:".length).trim();
