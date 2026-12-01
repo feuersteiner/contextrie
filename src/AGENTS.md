@@ -8,10 +8,10 @@
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
 - `src/mirror/`: refresh generated `## Contextrie` sections while preserving handwritten text.
 - `src/validate/`: the `Validate` command takes the `Loader`, checks record shape, duplicates, missing targets, and reference cycles, and includes the loader's diagnostics.
-- `src/loader/`: the `Loader` command crawls from the repository root, parses `.contextrie` records with `Bun.YAML`, reads root settings, applies `ignore`, and reports diagnostics; it also exports the `entryItems` and `resolveRepoPath` helpers.
+- `src/loader/`: the `Loader` command crawls from the repository root, parses `.contextrie` records with `Bun.YAML`, reads root settings, applies `ignore`, and reports diagnostics; it also exports the `entryItems`, `resolveRepoPath` and `ignoreMatcher` helpers.
 
 Each feature directory has an `index.ts` entry exporting its command class and owns its types in `types.ts`. Only the loader and validate are implemented; the other command classes and type modules are empty placeholders.
-`Contextrie` takes the repository root and holds one command instance per feature: construct it as a readonly field in the constructor, passing the root or the `Loader`, and expose each operation through a thin delegating method. When the field name would clash with the method, name the field for the role (`validator` for `validate()`). Features that crawl use `LoadResult.directories` and `LoadResult.files` so they respect `ignore`.
+`Contextrie` takes the repository root and holds one command instance per feature: construct it as a readonly field in the constructor, passing the root or the `Loader`, and expose each operation through a thin delegating method. When the field name would clash with the method, name the field for the role (`validator` for `validate()`). Features that crawl use `LoadResult.directories` and `LoadResult.files` so they respect `ignore`, and test any other path, such as a directory's `.contextrie`, with `ignoreMatcher(settings.ignore)`.
 Dependencies and references are catalog data, not a separate feature. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore`, and mirror writing remains unimplemented.
 Import another feature's runtime exports through its `index.ts` and its types through its `types.ts`, using explicit `.ts` extensions and `import type` for types.
 Keep shared types in `src/types.ts` dependency-free; it must not import from feature directories.

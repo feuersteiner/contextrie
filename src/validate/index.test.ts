@@ -296,7 +296,7 @@ describe("Validate.validate", () => {
         "invalid-setting",
         "/",
         "/.contextrie",
-        "mirror[3] must be a filename-to-boolean mapping, found string; ignoring it",
+        'mirror[3] must be a filename-to-boolean mapping, found "README.md"; ignoring it',
       ),
       finding("schema", "/", "/", "mirror[0] must map exactly one filename, found 2"),
       finding("schema", "/", "/", "mirror[1] must map exactly one filename, found 0"),
@@ -431,6 +431,40 @@ describe("Validate.validate", () => {
       finding("missing-target", "/", "/guide.md", "reference /Readme.md does not exist"),
       finding("missing-target", "/", "/guide.md", "reference /DOCS/intro.md does not exist"),
     ]);
+  });
+
+  test("skips ignored records but still finds ignored targets that exist", async () => {
+    const result = await validate({
+      ".contextrie": lines(
+        "purpose: Root.",
+        "entries:",
+        "  - dist/",
+        "  - generated/",
+        "  - main.md:",
+        "      description: Main.",
+        "      references: [{path: /dist/bundle.js}, {path: /generated/.contextrie}]",
+        "ignore:",
+        "  - dist",
+        "  - generated/.contextrie",
+        '  - "!keep.md"',
+      ),
+      "dist/.contextrie": "purpose: 1\n",
+      "dist/bundle.js": "",
+      "generated/.contextrie": "purpose: 2\n",
+      "main.md": "",
+    });
+
+    expect(result).toEqual({
+      records: ["/"],
+      findings: [
+        finding(
+          "invalid-setting",
+          "/",
+          "/.contextrie",
+          'ignore[2] must be a glob string; "!" negation is unsupported, found "!keep.md"; ignoring it',
+        ),
+      ],
+    });
   });
 
   test.skipIf(process.getuid?.() === 0)("reports a target whose directory cannot be listed as unreadable", async () => {
@@ -704,7 +738,12 @@ describe("Validate.validate", () => {
     });
 
     expect(result.findings).toEqual([
-      finding("invalid-setting", "/", "/.contextrie", "ignore[0] must be a glob string, found number; ignoring it"),
+      finding(
+        "invalid-setting",
+        "/",
+        "/.contextrie",
+        'ignore[0] must be a glob string; "!" negation is unsupported, found number; ignoring it',
+      ),
       finding("duplicate-entry", "/", "/gone.md", 'entries[2] repeats "gone.md" from entries[1]'),
       finding("missing-target", "/", "/gone.md", "entry /gone.md does not exist"),
       finding("schema", "/b/", "/b/", "purpose must be a string, found number"),
