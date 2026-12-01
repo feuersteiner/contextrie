@@ -1,5 +1,6 @@
 {
   "name": "contextrie",
+  "version": "1.0.0",
   "module": "index.ts",
   "type": "module",
   "devDependencies": {
@@ -7,5 +8,8 @@
   },
   "peerDependencies": {
     "typescript": "^5"
+  },
+  "dependencies": {
+    "judgy": "^0.1.0"
   }
 }

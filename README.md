@@ -56,7 +56,7 @@ These types describe disk data, not normalized runtime records. Path and pointer
 
 ## Status
 
-Early v1 scaffold on the `v1` branch. `Contextrie` is currently an empty class; record handling and librarian capabilities are not implemented. Shared record types are implemented for review; runtime behavior remains unchanged. The five module directories are agreed: catalog, search, mirror, validate, and loader.
+Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` is currently an empty class; record handling and librarian capabilities are not implemented. Shared record types are implemented for review; runtime behavior remains unchanged. The five module directories are agreed: catalog, search, mirror, validate, and loader.
 
 ## Development
 
