@@ -31,3 +31,11 @@ export type {
   FindOptions,
   FindResult,
 } from "./src/search/types.ts";
+export type {
+  PlaceOptions,
+  PlaceReason,
+  Suggestion,
+  PlaceProblem,
+  PlaceResult,
+  ConfirmResult,
+} from "./src/catalog/types.ts";

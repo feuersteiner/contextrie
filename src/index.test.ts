@@ -46,3 +46,30 @@ test("Contextrie finds evidence through its search command", async () => {
     },
   ]);
 });
+
+test("Contextrie places text and remembers destinations through its placement command", async () => {
+  root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
+  await writeFile(join(root, ".contextrie"), "purpose: Root.\nentries:\n  - notes.md: Refund notes.\n");
+  await writeFile(join(root, "notes.md"), "refund\n");
+
+  const contextrie = new Contextrie(root);
+
+  expect(contextrie.placement.search.loader.root).toBe(root);
+  expect(await contextrie.confirmPlacement("newsletter", "/")).toEqual({
+    source: "newsletter",
+    destination: "/",
+    changed: true,
+    diagnostics: [],
+  });
+  const result = await contextrie.place("refund", { source: "newsletter" });
+  expect(result.suggestions).toEqual([
+    { directory: "/", remembered: true, score: 0, reasons: [{ source: "remembered", id: "newsletter" }] },
+    {
+      directory: "/",
+      file: "/notes.md",
+      remembered: false,
+      score: 1,
+      reasons: [{ source: "description", words: ["refund"], text: "Refund notes." }],
+    },
+  ]);
+});
