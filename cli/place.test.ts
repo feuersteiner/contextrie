@@ -232,6 +232,9 @@ describe("contextrie place", () => {
       [["--file"], "--file needs a value"],
       [["--confirm"], "--confirm needs a value"],
       [["refund", "--source", ""], "--source needs a non-empty id"],
+      [["refund", "--source", "a", "--source", "b"], "--source given twice"],
+      [["--file", "a.txt", "--file", "b.txt"], "--file given twice"],
+      [["--confirm", "/policies/", "--confirm", "/", "--source", "s"], "--confirm given twice"],
       [["refund", "--limit"], 'unknown option "--limit"'],
     ];
 

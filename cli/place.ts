@@ -56,6 +56,9 @@ export const run = async (args: string[], io: CliIO): Promise<number> => {
     else if (arg === "--file" || arg === "--source" || arg === "--confirm") {
       const value = rest.shift();
       if (value === undefined) return usageError(`${arg} needs a value`);
+      if ((arg === "--file" ? file : arg === "--source" ? source : confirm) !== undefined) {
+        return usageError(`${arg} given twice`);
+      }
       if (arg === "--file") file = value;
       else if (arg === "--source") source = value;
       else confirm = value;
