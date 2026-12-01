@@ -46,3 +46,28 @@ test("Contextrie finds evidence through its search command", async () => {
     },
   ]);
 });
+
+test("Contextrie assesses changes through its assessor", async () => {
+  root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
+  await writeFile(
+    join(root, ".contextrie"),
+    "purpose: Root.\nentries:\n  - notes.md:\n      description: Notes.\n      references:\n        - path: /policy.md\n",
+  );
+  await writeFile(join(root, "notes.md"), "Notes.\n");
+  await writeFile(join(root, "policy.md"), "Policy.\n");
+  const savedKey = process.env.TYPESAFE_AI_API_KEY;
+  delete process.env.TYPESAFE_AI_API_KEY;
+
+  try {
+    const contextrie = new Contextrie(root);
+
+    expect(contextrie.assessor.loader.root).toBe(root);
+    const result = await contextrie.assess(["/policy.md"], {
+      fetch: () => Promise.reject(new Error("fetch must not be called")),
+    });
+    expect(result.judged).toBe(false);
+    expect(result.passages.map(({ path, judgment }) => [path, judgment])).toEqual([["/notes.md", { status: "unjudged" }]]);
+  } finally {
+    if (savedKey !== undefined) process.env.TYPESAFE_AI_API_KEY = savedKey;
+  }
+});
