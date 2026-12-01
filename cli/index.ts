@@ -8,6 +8,7 @@ import type { CliIO, CommandRegistration } from "./types.ts";
  */
 export const commands: Record<string, CommandRegistration> = {
   find: { summary: "Find evidence for a query in records and file contents.", load: () => import("./find.ts") },
+  assess: { summary: "Find and judge passages that changed paths may make stale.", load: () => import("./assess.ts") },
 };
 
 const usage = (registry: Record<string, CommandRegistration>): string => {
