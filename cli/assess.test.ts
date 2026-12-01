@@ -153,6 +153,52 @@ describe("contextrie assess", () => {
     );
   });
 
+  test("keeps multi-line record text, stray carriage returns and failure messages on one line in text output", async () => {
+    const root = await fixture({
+      ".contextrie": [
+        "purpose: Demo.",
+        "entries:",
+        "  - guide.md:",
+        "      description: Guide.",
+        "      references:",
+        "        - path: /policy.md",
+        "          why: |",
+        "            The deadline",
+        "            1: comes from the policy.",
+        "  - help/",
+        "",
+      ].join("\n"),
+      "help/.contextrie": "purpose: |\n  Help pages\n  2: spoofed line\nreferences:\n  - path: /policy.md\nentries: []\n",
+      "guide.md": "  Ask\rfor a refund.\n",
+      "policy.md": "Policy.\n",
+    });
+    const jev = fakeJev((state) =>
+      state.includes("/help/") ? Response.json({ detail: "Line one.\nLine two." }, { status: 500 }) : 0.9,
+    );
+
+    const { stdout, code } = await assess(root, jev.fetch, "policy.md");
+
+    expect(code).toBe(1);
+    expect(stdout).toBe(
+      [
+        "/guide.md",
+        "  line 1, for /policy.md: needs an edit (probability 0.90)",
+        "    cites /policy.md: The deadline 1: comes from the policy.",
+        "    1: Ask for a refund.",
+        "",
+        "/help/",
+        "  purpose, for /policy.md: judgment failed: jev responded with HTTP 500: Line one. Line two.",
+        "    cites /policy.md",
+        "    Help pages 2: spoofed line",
+        "",
+        "Judged 2 passages: 1 needing an edit, 1 failed.",
+        "",
+      ].join("\n"),
+    );
+    const json = await assess(root, jev.fetch, "policy.md", "--json");
+    expect(JSON.parse(json.stdout).passages[0].text).toBe("  Ask\rfor a refund.");
+  });
+
   test("passes --note and --model to Jev and accepts ./ paths and paths after --", async () => {
     const root = await repo({ "-odd.md": "Odd.\n" });
     const jev = fakeJev(() => 0.2);

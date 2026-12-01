@@ -14,8 +14,11 @@ const USAGE = [
   "Options:",
   "  --note <text>   Describe what changed; sent to Jev with every passage.",
   "  --model <name>  The Jev model. Default: jev-latest.",
-  "  --json          Print the full result as JSON.",
+  "  --json          Print the full result as JSON, with record text, passages and messages unchanged.",
   "  -h, --help      Show this help.",
+  "",
+  "Text output collapses each run of whitespace, line breaks included, in record text, passage lines and",
+  "failure messages to one space, so every reason and passage line stays on its own line.",
   "",
   "Exit status: 0 when no passage needs an edit, 1 when a passage needs an edit, was not judged or failed",
   "to be judged, or a record or file could not be read, 2 on a usage error.",
@@ -23,6 +26,9 @@ const USAGE = [
 ].join("\n");
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** Keep record text, passage lines and messages on one output line, so they cannot pass for other lines. */
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 const location = ({ line, end }: AssessPassage): string =>
   line === undefined ? "purpose" : line === end ? `line ${line}` : `lines ${line}-${end}`;
@@ -33,7 +39,7 @@ const verdict = ({ judgment }: AssessPassage): string => {
     case "judged":
       return `needs an edit (probability ${judgment.probability.toFixed(2)})`;
     case "failed":
-      return `judgment failed: ${judgment.message}`;
+      return `judgment failed: ${oneLine(judgment.message)}`;
     case "unjudged":
       return "not judged";
   }
@@ -45,8 +51,12 @@ const passageLines = (passage: AssessPassage): string[] => {
     `  ${location(passage)}, for ${changed}: ${verdict(passage)}`,
     ...(reason.kind === "mention"
       ? ["    unlinked mention"]
-      : reason.references.map(({ path, why }) => (why === undefined ? `    cites ${path}` : `    cites ${path}: ${why}`))),
-    ...(line === undefined ? [`    ${text}`] : text.split("\n").map((part, index) => `    ${line + index}: ${part}`)),
+      : reason.references.map(({ path, why }) =>
+          why === undefined ? `    cites ${path}` : `    cites ${path}: ${oneLine(why)}`,
+        )),
+    ...(line === undefined
+      ? [`    ${oneLine(text)}`]
+      : text.split("\n").map((part, index) => `    ${line + index}: ${oneLine(part)}`)),
   ];
 };
 

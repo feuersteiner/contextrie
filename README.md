@@ -204,6 +204,7 @@ Order and files:
 - Passages are sorted by path in UTF-16 code unit order, then by first line, then by changed path. A directory's purpose comes before any line. The same input on the same tree always gives the same passages and the same request order.
 - `files` lists the paths that have at least one passage judged to need an edit.
 - Only `LoadResult.files` are searched, so `ignore` applies. Skipped and unreadable files are reported as in Find, and load diagnostics are passed through.
+- A nested `.contextrie` that matches `ignore` is not loaded, so its references cite nothing. Its directory's other files are still searched for mentions unless they are ignored too.
 
 The catalog types `AssessOptions`, `AssessReason`, `AssessJudgment`, `AssessPassage`, and `AssessResult` are type-only exports from `types.ts`.
 
@@ -260,7 +261,7 @@ Text output lists each path that has passages needing an edit, failed passages o
 - its reasons;
 - its lines.
 
-A summary line follows. Passages judged not to need an edit appear only in the summary count and in `--json`. With no passages, it prints `No passages cite or mention <paths>.`. `--json` prints the whole `AssessResult` as JSON indented by two spaces.
+A summary line follows. Passages judged not to need an edit appear only in the summary count and in `--json`. With no passages, it prints `No passages cite or mention <paths>.`. As in `contextrie find`, text output collapses each run of whitespace in `why` text, purposes, passage lines and failure messages to one space, line breaks and stray carriage returns included, so multi-line text cannot pass for another line. `--json` prints the whole `AssessResult` as JSON indented by two spaces, with that text unchanged.
 
 When passages exist but no key is set, stderr gets `contextrie assess: TYPESAFE_AI_API_KEY is not set, so the passages were not judged.`. Load diagnostics and unreadable files are reported on stderr as `contextrie assess: <path>: …`.
 

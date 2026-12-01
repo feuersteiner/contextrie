@@ -457,6 +457,35 @@ describe("Assessor.assess", () => {
     expect(result.diagnostics).toMatchObject([{ kind: "syntax", path: "/broken/.contextrie" }]);
   });
 
+  test("never surfaces an ignored nested record or ignored file, and still searches its directory's other files", async () => {
+    const root = await refundRepo({
+      ".contextrie": "purpose: Demo.\nentries: []\nignore:\n  - vendor/.contextrie\n  - vendor/skip.md\n",
+      "vendor/.contextrie": [
+        "purpose: Vendored copies.",
+        "references:",
+        "  - path: /policies/refunds.md",
+        "entries:",
+        "  - copy.md:",
+        "      description: A copy.",
+        "      references:",
+        "        - path: /policies/refunds.md",
+        "",
+      ].join("\n"),
+      "vendor/copy.md": "Plain copy.\n",
+      "vendor/notes.md": "See refunds.md.\n",
+      "vendor/skip.md": "See refunds.md.\n",
+    });
+
+    const result = await new Assessor(root).assess(["/policies/refunds.md"], { fetch: fakeJev().fetch });
+
+    expect(result.passages.map(({ path, reason }) => [path, reason.kind])).toEqual([
+      ["/docs/support/refunds.md", "reference"],
+      ["/guide.md", "mention"],
+      ["/vendor/notes.md", "mention"],
+    ]);
+    expect(result.diagnostics).toEqual([]);
+  });
+
   // Root can read any file, so the permission fixture only works for other users.
   test.skipIf(process.getuid?.() === 0)("reports citing and mentioning files that cannot be read", async () => {
     const root = await refundRepo({ "locked.md": "refunds.md\n" });
