@@ -11,14 +11,15 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `src/catalog/`: ingestion and placement, descriptions and record maintenance, and change assessment.
 - `src/search/`: the `Search` command ranks evidence for a query through purposes, descriptions, terms, references, and file contents; `grep` returns matching lines as passages for other features.
 - `src/mirror/`: refresh generated sections while preserving handwritten text.
-- `src/validate/`: check schema, duplicates, missing targets, and cycles.
+- `src/validate/`: the `Validate` command checks schema, duplicates, missing targets, and reference cycles, and includes the loader's diagnostics.
 - `src/loader/`: crawl the repository, parse `.contextrie` records and root settings, report load diagnostics, and normalize entries.
 - `cli/index.ts`: the `contextrie <command> [args]` dispatcher and its command registry.
 - `cli/find.ts`: the `contextrie find <query> [--json]` command.
 - `cli/types.ts`: CLI command and IO types.
+- `cli/validate.ts`: the `contextrie validate [--] [root]` command.
 - `**/*.test.ts`: `bun test` files, colocated with the module they cover.
 
-Feature directories other than `src/loader/` and `src/search/` still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
+Feature directories other than `src/loader/`, `src/validate/` and `src/search/` still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
 
 Add a CLI command as `cli/<command>.ts` exporting `run(args, io)`, which returns the exit code, and register it with one line in the `commands` object in `cli/index.ts`. Exit 0 on success, 1 on failure and 2 on a usage error.
 
