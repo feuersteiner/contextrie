@@ -371,7 +371,7 @@ describe("Mirror.refresh", () => {
     expect(await Bun.file(join(root, "AGENTS.md")).exists()).toBe(false);
   });
 
-  test("leaves ignored directories and ignored mirror files untouched", async () => {
+  test("leaves ignored directories, ignored records and ignored mirror files untouched", async () => {
     const files = {
       ".contextrie": [
         "purpose: Root.",
@@ -381,11 +381,15 @@ describe("Mirror.refresh", () => {
         "ignore:",
         '  - "generated/**"',
         '  - "docs/AGENTS.md"',
+        '  - "notes/.contextrie"',
       ].join("\n"),
       "generated/.contextrie": "purpose: Generated.\nentries: []\n",
       "generated/AGENTS.md": "## Contextrie\n\nStale.\n",
       "docs/.contextrie": "purpose: Docs.\nentries: []\n",
       "docs/AGENTS.md": "## Contextrie\n\nStale.\n",
+      // The record is ignored, so its directory is listed without a record and gets no section.
+      "notes/.contextrie": "purpose: Notes.\nentries: []\n",
+      "notes/AGENTS.md": "## Contextrie\n\nStale.\n",
     };
     const root = await fixture(files);
 
@@ -394,6 +398,7 @@ describe("Mirror.refresh", () => {
     expect(result).toEqual({ changes: [], current: [], failures: [], diagnostics: [] });
     expect(await read(root, "generated/AGENTS.md")).toBe(files["generated/AGENTS.md"]);
     expect(await read(root, "docs/AGENTS.md")).toBe(files["docs/AGENTS.md"]);
+    expect(await read(root, "notes/AGENTS.md")).toBe(files["notes/AGENTS.md"]);
   });
 
   test("uses the last value when a mirror filename is listed more than once", async () => {

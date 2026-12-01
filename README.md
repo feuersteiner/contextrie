@@ -112,7 +112,7 @@ contextrie mirror [--check] [root]
 Targets:
 
 - For every loaded record and every filename set to `true` in the root `mirror` setting, the target is the file with that name in the record's directory. `AGENTS.md: true` refreshes `/AGENTS.md` from `/.contextrie` and `/src/AGENTS.md` from `/src/.contextrie`. A filename set to `false` is never touched. When a filename is listed more than once, its last value wins. A filename containing `/` is reported as a failure.
-- **Decision for review:** only existing files are refreshed. A missing mirror file is never created, so a directory opts in by having the file. Directories without a record are skipped.
+- **Decision for review:** only existing files are refreshed. A missing mirror file is never created, so a directory opts in by having the file. Directories without a loaded record are skipped, including a directory whose `.contextrie` matches `ignore`.
 - **Decision for review:** a file without a section gets one appended at its end, after a blank line.
 - `ignore` applies through the loader: mirror files the loader does not list, such as files in ignored directories or files matching an `ignore` pattern, are never read or written.
 
