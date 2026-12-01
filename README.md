@@ -179,20 +179,21 @@ Targets:
 Section bounds and preservation:
 
 - The section starts at a level-2 ATX heading whose text is exactly `Contextrie` (`## Contextrie`, optionally with a closing `##`). It runs to the next heading of level 1 or 2, or to the end of the file. That heading may be an ATX heading or a setext heading (a paragraph underlined with `=` or `-`). A setext heading starts at the first line of its paragraph. A setext `Contextrie` heading never starts a section.
-- The scan follows CommonMark at the top level. A heading may be indented up to three spaces, and lines indented four spaces or more are not headings. Lines inside backtick or tilde fenced code blocks are never headings. Neither are lines inside HTML blocks that end at a marker, even across blank lines: comments (`<!--` to `-->`), `<pre>`, `<script>`, `<style>` and `<textarea>` up to their closing tag, `<?` to `?>`, `<![CDATA[` to `]]>`, and `<!X` declarations up to `>`. A `---` with no paragraph above it is a thematic break. An underline below lines that begin with a list item or block quote is a thematic break or lazy text. Neither ends the section.
+- The scan follows CommonMark at the top level. A heading may be indented up to three spaces, and lines indented four spaces or more are not headings. Lines inside backtick or tilde fenced code blocks are never headings. Neither are lines inside HTML blocks that end at a marker, even across blank lines: comments (`<!--` to `-->`), `<pre>`, `<script>`, `<style>` and `<textarea>` up to their closing tag, `<?` to `?>`, `<![CDATA[` to `]]>`, and `<!X` declarations up to `>`. Lines end at LF, CRLF or a lone CR. A blank line contains only spaces and tabs, so a line holding a no-break space is not blank. A line of three or more `-`, `*` or `_` characters, optionally separated by spaces or tabs, is a thematic break that ends the paragraph above it. The exception is `---` and longer runs of `-` without spaces, which underline a paragraph directly above them into a setext heading. A `-` or `--` line is not a thematic break.
 - Everything outside the section is kept byte for byte. Everything inside it, including manual edits, is replaced. A blank line separates the section from the heading after it. The section uses the file's line ending (CRLF when the first line ends in CRLF), and a UTF-8 byte order mark is kept.
 - Refreshing is idempotent: a file that already matches is not written and is reported as current.
 - Mirror refuses rather than guesses. The file is left untouched and reported as a failure, with a line number where one applies, when:
   - it has more than one `## Contextrie` section;
   - it ends inside an unclosed code fence or HTML block;
-  - `## Contextrie` directly follows an HTML line, so an HTML block may continue through it;
-  - inside the section, an underline follows HTML, a table row (`|`), or text followed by a list item, where the flavor or the context decides whether it makes a heading;
-  - a code fence or HTML block opened with indentation, which may belong to a list item, contains a less indented heading or underline inside the section, or a less indented `## Contextrie`;
+  - `## Contextrie` follows an HTML line with no blank line in between, even several lines later, so an HTML block may continue through it;
+  - inside the section, an underline follows lines, back to the last blank line or block, that include a list item or block quote line (an empty one, or one holding a heading or HTML, included), a table row (`|`), an HTML line, or text followed by any of these, where the context or the Markdown flavor decides whether it makes a heading;
+  - anywhere in the file, a code fence or HTML block opened with indentation, which may belong to a list item, is followed by a less indented non-blank line before it closes, closing lines included;
+  - anywhere in the file, a code fence or HTML block that follows an HTML line with no blank line in between contains a blank line, because the HTML block may end there instead;
   - it is not valid UTF-8 or not a regular file (symbolic links are not followed);
   - it cannot be read or written.
 
   The other files are still refreshed.
-- Text after an HTML line, up to the next blank line, may be part of an HTML block. A level-1 or level-2 ATX heading there still ends the section. That never removes more text than CommonMark would include in the section.
+- Text after an HTML line, up to the next blank line, may be part of an HTML block. A level-1 or level-2 ATX heading there still ends the section. That never removes more text than CommonMark would include in the section. The two "anywhere in the file" refusals also apply outside the section, because a block that stays open too long or closes too early shifts every later fence and could expose a `## Contextrie` line that sits inside code.
 
 The section is generated only from the directory's own record. For `/docs/support/` in the issue's example:
 
