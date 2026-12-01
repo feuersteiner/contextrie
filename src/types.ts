@@ -35,4 +35,6 @@ export type MirrorSetting = Record<string, boolean>;
 export interface RootRecord extends DirectoryRecord {
   mirror?: MirrorSetting[];
   ignore?: string[];
+  /** Proposed, awaiting review: remembered destinations, from source id to a repository-rooted directory or file. */
+  sources?: Record<string, ReferencePath>;
 }
