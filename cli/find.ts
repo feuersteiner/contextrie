@@ -11,22 +11,30 @@ const USAGE = [
   "Several arguments are joined into one query; put `--` before a query that starts with `-`.",
   "",
   "Options:",
-  "  --json      Print the full result as JSON.",
+  "  --json      Print the full result as JSON, with record text and passages unchanged.",
   "  -h, --help  Show this help.",
   "",
-  "Exit status: 0 when candidates are found, 1 when none are found or a record or file",
-  "could not be read, 2 on a usage error.",
+  "Text output collapses each run of whitespace, line breaks included, in record text and",
+  "passages to one space, so every reason and passage stays on its own line.",
+  "",
+  "Exit status: 0 when candidates are found and no problem is reported, 1 when none are",
+  "found or any load diagnostic or unreadable file is reported on stderr, 2 on a usage error.",
   "",
 ].join("\n");
+
+/** Keep record text and passages on one output line, so they cannot pass for other lines. */
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 const reasonLine = (reason: Reason): string => {
   switch (reason.source) {
     case "reference":
-      return reason.why === undefined ? `reference from ${reason.from}` : `reference from ${reason.from}: ${reason.why}`;
+      return reason.why === undefined
+        ? `reference from ${reason.from}`
+        : `reference from ${reason.from}: ${oneLine(reason.why)}`;
     case "content":
       return `content: ${reason.lines} matching ${reason.lines === 1 ? "line" : "lines"}`;
     default:
-      return `${reason.source}: ${reason.text}`;
+      return `${reason.source}: ${oneLine(reason.text)}`;
   }
 };
 
@@ -63,7 +71,7 @@ export const run = async (args: string[], io: CliIO): Promise<number> => {
       [
         `${path} (score ${score})`,
         ...reasons.map((reason) => `  ${reasonLine(reason)}`),
-        ...passages.map(({ line, text }) => `    ${line}: ${text}`),
+        ...passages.map(({ line, text }) => `    ${line}: ${oneLine(text)}`),
       ].join("\n"),
     );
     const truncated = result.total > result.candidates.length;
@@ -73,6 +81,6 @@ export const run = async (args: string[], io: CliIO): Promise<number> => {
 
   for (const { path, kind, message } of result.diagnostics) io.stderr(`contextrie find: ${path}: ${kind}: ${message}\n`);
   for (const { path, message } of result.errors) io.stderr(`contextrie find: ${path}: ${message}\n`);
-  const failed = result.diagnostics.length > 0 || result.errors.length > 0;
-  return result.candidates.length > 0 && !failed ? 0 : 1;
+  const problems = result.diagnostics.length + result.errors.length;
+  return result.candidates.length > 0 && problems === 0 ? 0 : 1;
 };

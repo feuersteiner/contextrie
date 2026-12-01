@@ -52,17 +52,25 @@ export class Search {
   /**
    * Rank the paths that match any query word. Words are whitespace-separated and matched case-insensitively
    * as substrings of record purposes, entry descriptions, terms and file lines. References recorded on
-   * record-matched paths are followed transitively, once per path. See README "Find" for the scoring.
+   * record-matched paths are followed transitively, carrying the words that led to each citing path.
+   * See README "Find" for the scoring.
    * Throws a RangeError when the query has no words or an option is not a non-negative integer.
    */
   async find(query: string, options: FindOptions = {}): Promise<FindResult> {
-    const words = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
+    // Lowercasing only drops repeats and names the words. Each pattern also matches the query's own spellings,
+    // because lowercasing can change a word ("İ" becomes "i" plus a combining dot) so that it misses identical text.
+    const spellings = new Map<string, Set<string>>();
+    for (const spelling of query.split(/\s+/).filter(Boolean)) {
+      const word = spelling.toLowerCase();
+      spellings.set(word, new Set([...(spellings.get(word) ?? [word]), spelling]));
+    }
+    const words = [...spellings.keys()];
     if (!words.length) throw new RangeError("The query has no words");
     const limit = nonNegativeInteger("limit", options.limit, DEFAULT_LIMIT);
     const passageLimit = nonNegativeInteger("passages", options.passages, DEFAULT_PASSAGES);
-    const patterns = words.map((word) => {
-      const literal = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return { word, regex: new RegExp(literal, "iu") };
+    const patterns = [...spellings].map(([word, forms]) => {
+      const literals = [...forms].map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      return { word, regex: new RegExp(literals.join("|"), "iu") };
     });
     const wordsIn = (text: string) => patterns.filter(({ regex }) => regex.test(text)).map(({ word }) => word);
 
@@ -72,13 +80,13 @@ export class Search {
     const add = (path: ReferencePath, reason: Reason) => reasons.set(path, [...(reasons.get(path) ?? []), reason]);
 
     // Record text: purposes and directory terms belong to the directory, descriptions and entry terms to the entry.
-    const direct = new Map<ReferencePath, Set<string>>();
+    const carried = new Map<ReferencePath, Set<string>>();
     const references = new Map<ReferencePath, Reference[]>();
     const matchText = (path: ReferencePath, source: "purpose" | "description" | "term", text: string) => {
       const matched = wordsIn(text);
       if (!matched.length || !crawled.has(path)) return;
       add(path, { source, words: matched, text });
-      direct.set(path, new Set([...(direct.get(path) ?? []), ...matched]));
+      carried.set(path, new Set([...(carried.get(path) ?? []), ...matched]));
     };
     const cite = (path: ReferencePath, cited: Reference[]) =>
       references.set(path, [...(references.get(path) ?? []), ...cited]);
@@ -93,25 +101,36 @@ export class Search {
       }
     }
 
-    // References: breadth-first from record matches; each path is expanded once, so cycles end.
-    // A target carries the words that led to the paths citing it.
-    let level = [...direct].sort(([a], [b]) => compareCodeUnits(a, b));
-    const visited = new Set<string>(direct.keys());
-    while (level.length) {
-      const next = new Map<ReferencePath, Set<string>>();
-      for (const [from, carried] of level) {
+    // References: a path carries its record-matched words plus the words carried by every path citing it.
+    // A path is expanded again only when its words grow, and word sets are finite, so cycles end.
+    const targetOf = (reference: Reference): ReferencePath | undefined => {
+      const directory: ReferencePath = `${reference.path}/`;
+      return crawled.has(reference.path) ? reference.path : crawled.has(directory) ? directory : undefined;
+    };
+    let pending = new Set(carried.keys());
+    while (pending.size) {
+      const grown = new Set<ReferencePath>();
+      for (const [from, fromWords] of [...carried].filter(([path]) => pending.has(path))) {
         for (const reference of references.get(from) ?? []) {
-          const directory: ReferencePath = `${reference.path}/`;
-          const target = crawled.has(reference.path) ? reference.path : crawled.has(directory) ? directory : undefined;
+          const target = targetOf(reference);
           if (!target) continue;
-          const inherited = words.filter((word) => carried.has(word));
-          const why = reference.why === undefined ? {} : { why: reference.why };
-          add(target, { source: "reference", words: inherited, from, ...why });
-          if (!visited.has(target)) next.set(target, new Set([...(next.get(target) ?? []), ...carried]));
+          const before = carried.get(target);
+          const after = new Set([...(before ?? []), ...fromWords]);
+          if (after.size === before?.size) continue;
+          carried.set(target, after);
+          grown.add(target);
         }
       }
-      for (const path of next.keys()) visited.add(path);
-      level = [...next].sort(([a], [b]) => compareCodeUnits(a, b));
+      pending = grown;
+    }
+    // Once the words settle, every reference from a reached path is a reason on its target.
+    for (const [from, fromWords] of [...carried].sort(([a], [b]) => compareCodeUnits(a, b))) {
+      for (const reference of references.get(from) ?? []) {
+        const target = targetOf(reference);
+        if (!target) continue;
+        const why = reference.why === undefined ? {} : { why: reference.why };
+        add(target, { source: "reference", words: words.filter((word) => fromWords.has(word)), from, ...why });
+      }
     }
 
     // Content: one alternation of every word, then the words found across all matching lines.

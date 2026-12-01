@@ -42,7 +42,7 @@ references:
     why: Describes the planned behavior and current implementation status.
 entries:
   - index.ts:
-      description: Empty Contextrie main class.
+      description: Contextrie main class.
       terms: [api, entrypoint]
       references:
         - path: /README.md
@@ -60,29 +60,44 @@ These types describe disk data, not normalized runtime records. Path and pointer
 
 - `records`: every parsed `.contextrie`, keyed by its repository-rooted directory path (`/`, `/src/`), in crawl order. Values use the disk types above, narrowed only to "the top level is a mapping"; Validate checks the rest.
 - `settings`: `mirror` and `ignore`, read only from the root record. The same keys in a nested record are not applied.
-- `directories` and `files`: every crawled directory, with or without a record, and every crawled file except `.contextrie` records. Features that crawl use these listings so they respect `ignore`.
+- `directories` and `files`: every crawled directory, with or without a record, and every crawled file except `.contextrie` records. Features that crawl use these listings so they respect `ignore`, and test any other path with `ignoreMatcher(settings.ignore)`.
 - `diagnostics`: problems found while loading, each with a `kind`, the `record` key, the failing `path` and a `message`. One bad file never stops the crawl or throws.
 
 Crawling:
 
 - The crawl walks the filesystem, not entry pointers, so a record loads even when no parent entry points to it. Directories without a record are still crawled and listed.
 - Order is depth-first with children sorted by name in UTF-16 code unit order, so results are identical on every run.
-- `.git`, as a directory or a file, is always skipped; nothing else is skipped by default, so add `node_modules` or build output to `ignore`. Symbolic links are listed as files and never followed.
-- `ignore` patterns use [`Bun.Glob`](https://bun.sh/docs/api/glob) syntax and match the whole path relative to the repository root, without its leading slash. `*.log` matches top-level logs only, while `**/*.log` matches at any depth. A leading `/` in a pattern is dropped, so `/dist` equals `dist`. Directories are also matched with a trailing slash, so `dist`, `dist/` and `dist/**` all skip `dist/` and everything under it. Ignored directories are not entered, so records inside them are not loaded. The root record is always read.
+- `.git`, as a directory or a file, is always skipped; nothing else is skipped by default, so add `node_modules` or build output to `ignore`.
+- The crawl never enters a symbolic link: a link is listed under `files` whatever it points to. A `.contextrie` that is a symbolic link is still read through the link.
+- `ignore` patterns use [`Bun.Glob`](https://bun.sh/docs/api/glob) syntax and match the whole path relative to the repository root, without its leading slash. `*.log` matches top-level logs only, while `**/*.log` matches at any depth. Leading slashes in a pattern are dropped first, so `/dist` equals `dist`. Directories are also matched with a trailing slash, so `dist`, `dist/` and `dist/**` all skip `dist/` and everything under it. Ignored directories are not entered, so records inside them are not loaded.
+- A nested `.contextrie` that matches `ignore`, as with `**/.contextrie` or `vendor/**/*`, is not read. Its directory is still crawled and listed in `directories` unless the directory itself is ignored, so it looks like a directory without a record; features that flag missing records test `<directory>.contextrie` with `ignoreMatcher` first. The root record is always read, because `ignore` comes from it.
+- Negation is unsupported: a pattern that starts with `!` once its leading slashes are dropped, such as `!keep` or `/!keep`, is reported as `invalid-setting` and not applied. Escape a literal leading `!` as `\!`.
+
+Parsing:
+
+- A UTF-8 byte order mark at the start of a record is removed before parsing.
+- Bun's YAML parser accepts duplicate mapping keys silently and keeps the last value, so a duplicated `purpose` or `ignore` key is neither reported nor merged.
+- Syntax diagnostics carry Bun's message, such as `YAML Parse error: Unexpected token`. Bun reports no line or column for YAML errors.
 
 Diagnostic kinds:
 
 - `unreadable`: a `.contextrie` file, or a directory, could not be read; `path` names the file or the directory.
 - `syntax`: the YAML does not parse.
-- `not-mapping`: the top level is not a mapping, including an empty file or several YAML documents. The record is skipped.
-- `invalid-setting`: a root `mirror` or `ignore` value the loader cannot use: a value that is not a sequence, a pattern that is not a string, or a mirror item that is not a filename-to-boolean mapping. It is left out of `settings`.
+- `not-mapping`: the top level is not a mapping, including an empty file or several YAML documents. The record is skipped. Bun returns several documents as a sequence, so both cases report `found a sequence or several YAML documents`.
+- `invalid-setting`: a root `mirror` or `ignore` value the loader cannot use: a value that is not a sequence, a pattern that is not a string or is negated, or a mirror item that is not a filename-to-boolean mapping. It is left out of `settings`.
 
 Helpers exported from the package root:
 
-- `entryItems(path, record)` returns a record's entries in order as items with `name` (no trailing slash), `kind` (`file` or `directory`), repository-rooted `path` (directories end in `/` and match their record key), `description`, `terms` and `references`. A directory's own metadata lives in its record, `records.get(item.path)`. A key ending in `/` is a directory. Values that do not fit the format are skipped; Validate reports them.
+- `entryItems(path, record)` returns a record's entries in order as items with `name` (no trailing slash), `kind` (`file` or `directory`), repository-rooted `path`, `description`, `terms` and `references`. A key ending in `/` is a directory. `EntryItem` is a union on `kind`: a directory item's `path` is a `DirectoryPath` ending in `/`, so after checking `item.kind === "directory"`, its own metadata is `records.get(item.path)`.
+  - Normalization is lenient. These format violations still produce items, and Validate reports them: a bare string without a trailing `/`, or a key whose value is neither a string nor a mapping, becomes an item with no description, every key of a multi-key mapping becomes an item, and a directory key such as `tools/: …` keeps the metadata written in the parent.
+  - These are dropped: entries that are neither strings nor mappings, non-string descriptions and terms, a non-string `why`, and references without a string `path` starting with `/`.
 - `resolveRepoPath(root, path)` converts a repository-rooted path to an absolute filesystem path and throws a `RangeError` when the path does not start with `/` or escapes the root.
 
+For other features, `src/loader/index.ts` also exports `ignoreMatcher(patterns)`. It returns the loader's ignore test for repository-rooted paths, where a directory path such as `/dist/` matches with or without its trailing slash, and it throws a `RangeError` for a negated pattern. It is not exported from the package root.
+
 The loader types `DirectoryPath`, `RootSettings`, `LoadDiagnosticKind`, `LoadDiagnostic`, `LoadResult`, and `EntryItem` are type-only exports from `types.ts`.
+
+Export convention change, awaiting review: the package root now re-exports feature names as well. Root `index.ts` re-exports the loader's `entryItems` and `resolveRepoPath` beside `Contextrie`. Root `types.ts` re-exports the loader types from `src/loader/types.ts`, so it no longer re-exports only `src/types.ts`. Later features follow the same convention for their public names.
 
 ### Find — awaiting review
 
@@ -92,6 +107,7 @@ Query semantics:
 
 - The query is split on whitespace into words; repeats are dropped, ignoring case.
 - Each word matches case-insensitively as a literal substring, with no regular expressions, stemming or phrases: `refund` matches "Refunds", and `art` also matches "start".
+- Words are lowercased only to drop repeats and to report them in `words`. Each word matches its spellings in the query as well as its lowercase form. Lowercasing can change a word: `İ` (U+0130) becomes `i` plus a combining dot. Such a word still matches identical text.
 - A path is a candidate when any word matches any source. Matching more words, or more kinds of evidence, raises the score.
 
 Sources, the `source` of each reason:
@@ -99,13 +115,13 @@ Sources, the `source` of each reason:
 - `purpose`: a record's purpose makes its directory a candidate.
 - `description`: an entry's description makes the entry's path a candidate.
 - `term`: an entry's terms match for the entry, a record's top-level terms for its directory, with one reason per matching term.
-- `reference`: references are followed from every path matched by purpose, description or term. Files cite through their entry and directories through their record's top-level `references`. Each target becomes a candidate with the citing path as `from`, the reference's `why`, and the words that led to the citing path. Targets' own references are followed in turn, breadth-first. Each path is expanded at most once, so cycles and self-references end, but a path cited by several paths gets a reason from each. A reference without a trailing slash that names a directory resolves to that directory. Content matches do not start reference following.
+- `reference`: references are followed from every path matched by purpose, description or term. Files cite through their entry and directories through their record's top-level `references`. Each target becomes a candidate with the citing path as `from`, the reference's `why`, and the words the citing path carries. A path carries the words of its own record matches plus every word carried by a path that cites it, so targets' own references are followed in turn. A path is followed again only when its words grow, and the words are finite, so cycles and self-references end. A path cited by several paths gets a reason from each. A reference without a trailing slash that names a directory resolves to that directory. Content matches do not start reference following.
 - `content`: every line of every crawled file is searched. The reason holds the words found across all matching lines and the number of matching `lines`.
 
 Scoring and order:
 
 - For each source, the distinct query words its reasons matched are counted once and multiplied by its weight: `purpose`, `description` and `term` 3, `reference` 2, `content` 1. The score is the sum, so written record text outranks references, which outrank raw content, and repeated lines or several matching terms do not inflate it.
-- Candidates are sorted by score, highest first, then by path in UTF-16 code unit order. Reasons are listed by source in the order above, then in the order found: records in crawl order, entries in record order, references breadth-first by citing path. Nothing depends on randomness or filesystem order, so the same query on the same tree gives byte-identical results.
+- Candidates are sorted by score, highest first, then by path in UTF-16 code unit order. Reasons are listed by source in the order above, then in the order found: records in crawl order, entries in record order, references by citing path in UTF-16 code unit order and then in record order. Nothing depends on randomness or filesystem order, so the same query on the same tree gives byte-identical results.
 
 Limits:
 
@@ -114,8 +130,7 @@ Limits:
 
 Files:
 
-- Only `LoadResult.files` and `directories` are searched, so `ignore` applies. `.contextrie` records are searched as records, not as content. Entries and reference targets that are ignored or missing are neither candidates nor followed; Validate reports missing targets.
-- Content is skipped and listed in `skipped`, not as an error, for symbolic links and other non-regular files (`not-regular`; links are never followed), files over 1 MiB (`too-large`), and files with a NUL byte in their first 8000 bytes (`binary`, as git does). Text is decoded as UTF-8, with invalid bytes replaced. Lines are split on `\n`, with a trailing `\r` removed.
+- Only `LoadResult.files` and `directories` are searched, so `ignore` applies. `.contextrie` records are searched as records, not as content. Entries and reference targets that are ignored or missing are neither candidates nor followed; Validate reports missing targets. A nested `.contextrie` that matches `ignore` is not loaded, so its purpose, terms, entries and references are not searched, while its directory's files still are unless they are ignored too.- Content is skipped and listed in `skipped`, not as an error, for symbolic links and other non-regular files (`not-regular`; links are never followed), files over 1 MiB (`too-large`), and files with a NUL byte in their first 8000 bytes (`binary`, as git does). Text is decoded as UTF-8, with invalid bytes replaced. Lines are split on `\n`, with a trailing `\r` removed.
 - Files that cannot be read are listed in `errors` with their path and message, and load diagnostics are passed through. The search still finishes, and the CLI exits 1.
 
 Other features reuse `grep(root, files, pattern)` from `src/search/index.ts`, which is not a package export. It searches the given repository-rooted files and returns `{ matches, skipped, errors }`, where `matches` holds every matching line of each file, in the order the files were given. A string pattern matches literally and case-sensitively. A `RegExp` is tested on each line, ignoring its global and sticky flags. It skips and reports the same files as find.
@@ -168,7 +183,7 @@ bun cli/index.ts find "refund deadline"
 bun cli/index.ts find refund --json
 ```
 
-`contextrie find <query> [--json]` runs [Find](#find--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one query, and `--` ends the options so that a query can start with `-`. Text output lists each candidate as `<path> (score N)`, followed by its indented reasons and passages, with a blank line between candidates. A final `Showing 20 of N candidates.` line appears when the limit cut the list. With no candidates, it prints `No candidates for "<query>".`. `--json` prints the whole `FindResult` as JSON indented by two spaces. Load diagnostics and unreadable files are reported on stderr as `contextrie find: <path>: …`.
+`contextrie find <query> [--json]` runs [Find](#find--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one query, and `--` ends the options so that a query can start with `-`. Text output lists each candidate as `<path> (score N)`, followed by its indented reasons and passages, with a blank line between candidates. Each run of whitespace in record text and passages, line breaks included, is collapsed to one space. Multi-line YAML text therefore stays on its reason's line and cannot pass for another line; `--json` keeps the text unchanged. A final `Showing 20 of N candidates.` line appears when the limit cut the list. With no candidates, it prints `No candidates for "<query>".`. `--json` prints the whole `FindResult` as JSON indented by two spaces. Load diagnostics and unreadable files are reported on stderr as `contextrie find: <path>: …`.
 
 For the `docs/support/.contextrie` example from issue #66, with `docs/support/refunds.md` starting with `# Refunds` and `policies/refunds.md` containing `Refunds are allowed within 30 days.`:
 
@@ -185,7 +200,7 @@ $ contextrie find refund
     1: Refunds are allowed within 30 days.
 ```
 
-Exit status: 0 when candidates are found and every record and file was read. 1 when there are no candidates, or when a record or file could not be read; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
+Exit status: 0 when candidates are found and no problem is reported. 1 when there are no candidates, or when any load diagnostic (`unreadable`, `syntax`, `not-mapping` or `invalid-setting`) or unreadable file is reported; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
 
 #### `contextrie place`
 
