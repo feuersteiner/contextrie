@@ -5,7 +5,8 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 ## Layout
 
 - `index.ts`: public runtime exports.
-- `types.ts`: public types, currently an empty placeholder module.
+- `types.ts`: public type-only exports from `src/types.ts`.
+- `src/types.ts`: dependency-free shared record types.
 - `src/index.ts`: the empty `Contextrie` main class.
 - `src/catalog/`: ingestion and placement, descriptions and record maintenance, and change assessment.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
@@ -14,7 +15,7 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `src/loader/`: load and parse inputs.
 - `cli/index.ts`: placeholder CLI entry point; no working CLI exists yet.
 
-Feature directories currently contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Custom ignore settings are out of scope.
+Feature directories currently contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; their runtime handling remains unimplemented.
 
 ## Development
 

@@ -27,7 +27,7 @@ mirror:
   - AGENTS.md: true
   - README.md: true
 ignore:
-  - */**/*.mjs
+  - "*/**/*.mjs"
 ```
 
 `mirror` and `ignore` settings belong only in the root record.
@@ -50,11 +50,13 @@ entries:
   - catalog/
 ```
 
-Shared TypeScript types in `src/types.ts` are the next proposed step after review; they have not been implemented.
+Shared TypeScript types now represent this YAML format in `src/types.ts`, with type-only public exports through `types.ts`: `ReferencePath`, `Reference`, `FileMetadata`, `DirectoryPointer`, `FileEntry`, `Entry`, `Entries`, `DirectoryRecord`, `MirrorSetting`, and `RootRecord`. `RootRecord` adds optional mirror filename-to-boolean mappings and ignore pattern strings to `DirectoryRecord`.
+
+These types describe disk data, not normalized runtime records. Path and pointer types check only the leading `/` and trailing `/`, respectively. Mapping types cannot enforce a single key, immediate valid child names, or uniqueness. Validate will enforce those rules, reference targets, and root-only settings; parsing and validation remain unimplemented.
 
 ## Status
 
-Early v1 scaffold on the `v1` branch. `Contextrie` is currently an empty class; record handling and librarian capabilities are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
+Early v1 scaffold on the `v1` branch. `Contextrie` is currently an empty class; record handling and librarian capabilities are not implemented. Shared record types are implemented for review; runtime behavior remains unchanged. The five module directories are agreed: catalog, search, mirror, validate, and loader.
 
 ## Development
 
