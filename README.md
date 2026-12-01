@@ -92,6 +92,7 @@ Query semantics:
 
 - The query is split on whitespace into words; repeats are dropped, ignoring case.
 - Each word matches case-insensitively as a literal substring, with no regular expressions, stemming or phrases: `refund` matches "Refunds", and `art` also matches "start".
+- Words are lowercased only to drop repeats and to report them in `words`. Each word matches its spellings in the query as well as its lowercase form. Lowercasing can change a word: `İ` (U+0130) becomes `i` plus a combining dot. Such a word still matches identical text.
 - A path is a candidate when any word matches any source. Matching more words, or more kinds of evidence, raises the score.
 
 Sources, the `source` of each reason:
@@ -99,13 +100,13 @@ Sources, the `source` of each reason:
 - `purpose`: a record's purpose makes its directory a candidate.
 - `description`: an entry's description makes the entry's path a candidate.
 - `term`: an entry's terms match for the entry, a record's top-level terms for its directory, with one reason per matching term.
-- `reference`: references are followed from every path matched by purpose, description or term. Files cite through their entry and directories through their record's top-level `references`. Each target becomes a candidate with the citing path as `from`, the reference's `why`, and the words that led to the citing path. Targets' own references are followed in turn, breadth-first. Each path is expanded at most once, so cycles and self-references end, but a path cited by several paths gets a reason from each. A reference without a trailing slash that names a directory resolves to that directory. Content matches do not start reference following.
+- `reference`: references are followed from every path matched by purpose, description or term. Files cite through their entry and directories through their record's top-level `references`. Each target becomes a candidate with the citing path as `from`, the reference's `why`, and the words the citing path carries. A path carries the words of its own record matches plus every word carried by a path that cites it, so targets' own references are followed in turn. A path is followed again only when its words grow, and the words are finite, so cycles and self-references end. A path cited by several paths gets a reason from each. A reference without a trailing slash that names a directory resolves to that directory. Content matches do not start reference following.
 - `content`: every line of every crawled file is searched. The reason holds the words found across all matching lines and the number of matching `lines`.
 
 Scoring and order:
 
 - For each source, the distinct query words its reasons matched are counted once and multiplied by its weight: `purpose`, `description` and `term` 3, `reference` 2, `content` 1. The score is the sum, so written record text outranks references, which outrank raw content, and repeated lines or several matching terms do not inflate it.
-- Candidates are sorted by score, highest first, then by path in UTF-16 code unit order. Reasons are listed by source in the order above, then in the order found: records in crawl order, entries in record order, references breadth-first by citing path. Nothing depends on randomness or filesystem order, so the same query on the same tree gives byte-identical results.
+- Candidates are sorted by score, highest first, then by path in UTF-16 code unit order. Reasons are listed by source in the order above, then in the order found: records in crawl order, entries in record order, references by citing path in UTF-16 code unit order and then in record order. Nothing depends on randomness or filesystem order, so the same query on the same tree gives byte-identical results.
 
 Limits:
 
@@ -137,7 +138,7 @@ bun cli/index.ts find "refund deadline"
 bun cli/index.ts find refund --json
 ```
 
-`contextrie find <query> [--json]` runs [Find](#find--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one query, and `--` ends the options so that a query can start with `-`. Text output lists each candidate as `<path> (score N)`, followed by its indented reasons and passages, with a blank line between candidates. A final `Showing 20 of N candidates.` line appears when the limit cut the list. With no candidates, it prints `No candidates for "<query>".`. `--json` prints the whole `FindResult` as JSON indented by two spaces. Load diagnostics and unreadable files are reported on stderr as `contextrie find: <path>: …`.
+`contextrie find <query> [--json]` runs [Find](#find--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one query, and `--` ends the options so that a query can start with `-`. Text output lists each candidate as `<path> (score N)`, followed by its indented reasons and passages, with a blank line between candidates. Each run of whitespace in record text and passages, line breaks included, is collapsed to one space. Multi-line YAML text therefore stays on its reason's line and cannot pass for another line; `--json` keeps the text unchanged. A final `Showing 20 of N candidates.` line appears when the limit cut the list. With no candidates, it prints `No candidates for "<query>".`. `--json` prints the whole `FindResult` as JSON indented by two spaces. Load diagnostics and unreadable files are reported on stderr as `contextrie find: <path>: …`.
 
 For the `docs/support/.contextrie` example from issue #66, with `docs/support/refunds.md` starting with `# Refunds` and `policies/refunds.md` containing `Refunds are allowed within 30 days.`:
 
@@ -154,7 +155,7 @@ $ contextrie find refund
     1: Refunds are allowed within 30 days.
 ```
 
-Exit status: 0 when candidates are found and every record and file was read. 1 when there are no candidates, or when a record or file could not be read; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
+Exit status: 0 when candidates are found and no problem is reported. 1 when there are no candidates, or when any load diagnostic (`unreadable`, `syntax`, `not-mapping` or `invalid-setting`) or unreadable file is reported; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
 
 ## Status
 
