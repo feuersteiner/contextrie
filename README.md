@@ -113,9 +113,9 @@ The CLI runs as `contextrie <command> [args]` and is installed as the package's 
 
 Each finding has a `kind`, the `path` concerned, the `record` key to edit or create (the directory holding the `.contextrie`), and a short `message`. `moved` findings add `from`. The kinds are:
 
-- `missing-record`: a crawled directory has no `.contextrie`, including the root and empty directories. A directory whose record failed to load is reported through its load diagnostic instead.
+- `missing-record`: a crawled directory has no `.contextrie`, including the root and empty directories. A directory whose record failed to load is reported through its load diagnostic instead, and a directory whose `.contextrie` path is excluded by `ignore` is not flagged, since the loader never reads that record.
 - `added`: an immediate child is on disk, but no entry in its directory's record names it. A directory child matches a `name/` entry and a file matches a `name` entry.
-- `deleted`: an entry names a child that is not on disk, or a name that is not a plain child name. An entry whose child exists but is excluded by `ignore` is skipped.
+- `deleted`: an entry names a child that is not on disk, or a name that is not a plain child name. An entry whose child is on disk but was not crawled, because `ignore` excludes it or it is `.git` or a `.contextrie`, is skipped. An entry for an ignored path that is gone is still reported.
 - `moved`: a deletion and an addition paired into one finding. Git's rename detection (`git diff -M`) pairs first. Identical content pairs next: the deleted path's blob at the base equals the added file's `git hash-object`. A content pair needs exactly one deletion and one addition sharing the blob, so duplicated content such as empty files stays unpaired. A directory pairs through its `.contextrie`. `path` is the new path, `record` the destination record, and `from` the old path.
 - `edited`: git reports a described file as modified, while its entry is unchanged in the same range. The entry is unchanged when it equals, as normalized by `entryItems`, the same entry in the record at the base. Reformatting an entry therefore does not count as a change, and an entry or record that did not exist at the base counts as changed.
 
@@ -131,14 +131,14 @@ Results:
 - Findings are sorted by path in UTF-16 code unit order, then by kind: `missing-record`, `added`, `deleted`, `moved`, `edited`.
 - `diagnostics` lists the load diagnostics, then the git diagnostics. Any diagnostic means the check is incomplete.
 - `base` is the full commit id that was compared. It is present only when the git-based kinds ran.
-- Paths excluded by `ignore` are skipped through the loader's `directories` and `files` listings.
+- Paths excluded by `ignore` are skipped through the loader's `directories` and `files` listings, and ignored nested records through `ignoreMatcher(settings.ignore)`.
 
 Repairs come from agents. `new Contextrie(root).describe(path, description, terms?)` writes an agent-supplied description and returns `{ written }`, the record files created or changed:
 
 - For a file (`/src/index.ts`), the entry in the containing record is updated, or appended at the end of `entries`. The containing record must exist, so describe a new directory first. Other entry fields, such as `references`, are kept. An entry with only a description is written as `- name: description`. Otherwise it is written as a mapping with `description`, then `terms`, then the other fields.
 - For a directory (`/src/` or `/src`), the description becomes its own record's `purpose` and the terms its record-level `terms`. A missing record is created with `entries: []`. When the parent has a record without a pointer to the directory, `name/` is appended to it.
 - `terms` replaces existing terms, an empty list removes them, and omitting it keeps them.
-- The path must be crawled: on disk and not ignored. Records that failed to load are refused. Repeating a call with the same text writes nothing.
+- The path must be crawled: on disk and not ignored. Records that failed to load are refused, and so are nested records excluded by `ignore`; the root record is always read, so it can always be written. Repeating a call with the same text writes nothing.
 - No repair removes entries. Agents delete stale entries, including the old half of a move, by editing the record.
 
 Edits are targeted text splices, not re-serialization (`Bun.YAML.stringify` drops comments and reformats the file):

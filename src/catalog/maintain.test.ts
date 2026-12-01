@@ -174,6 +174,17 @@ describe("Maintainer.maintain without git", () => {
     expect(await maintainer(root).maintain({ git: false })).toEqual({ findings: [], diagnostics: [] });
   });
 
+  test("does not flag a directory whose record is excluded by ignore", async () => {
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries:\n  - vendor/\n  - other/\nignore:\n  - "vendor/.contextrie"\n',
+      "vendor/.contextrie": "purpose: Not read.\nentries: []\n",
+      "vendor/lib.js": "",
+      "other/x.md": "",
+    });
+
+    expect(await kinds(root, { git: false })).toEqual([{ kind: "missing-record", path: "/other/", record: "/other/" }]);
+  });
+
   test("reports load problems as diagnostics instead of a missing record", async () => {
     const root = await fixture({
       ".contextrie": "purpose: Root.\nentries:\n  - bad/\nignore: dist\n",
@@ -512,6 +523,23 @@ describe("Maintainer.describe", () => {
     );
     await expect(subject.describe("/loose/a.md", "  ")).rejects.toThrow("the description must not be empty");
     await expect(subject.describe("loose/a.md", "X.")).rejects.toThrow("Not a repository-rooted path: loose/a.md");
+  });
+
+  test("never writes a record excluded by ignore, except the always-read root record", async () => {
+    const vendor = "purpose: Not read.\nentries: []\n";
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries:\n  - vendor/\nignore:\n  - "**/.contextrie"\n',
+      "vendor/.contextrie": vendor,
+      "vendor/lib.js": "",
+    });
+    const subject = maintainer(root);
+
+    await expect(subject.describe("/vendor/lib.js", "Library.")).rejects.toThrow(
+      "/vendor/.contextrie is excluded by ignore, so it is never read or written",
+    );
+    await expect(subject.describe("/vendor/", "Vendored code.")).rejects.toThrow("/vendor/.contextrie is excluded by ignore");
+    expect(await readFile(join(root, "vendor/.contextrie"), "utf8")).toBe(vendor);
+    expect(await subject.describe("/", "New root.")).toEqual({ written: ["/.contextrie"] });
   });
 
   test("names the record when an edit is unsafe and leaves the file unchanged", async () => {

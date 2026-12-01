@@ -1,7 +1,7 @@
 import { YAML } from "bun";
 import type { Stats } from "node:fs";
 import { lstat, readFile, writeFile } from "node:fs/promises";
-import { entryItems, resolveRepoPath, type Loader } from "../loader/index.ts";
+import { entryItems, ignoreMatcher, resolveRepoPath, type Loader } from "../loader/index.ts";
 import type { DirectoryPath, EntryItem, LoadResult } from "../loader/types.ts";
 import type { DirectoryRecord, ReferencePath } from "../types.ts";
 import { addPointer, describeDirectory, describeFile } from "./describe.ts";
@@ -51,6 +51,12 @@ const nameOf = (path: string): string => {
 };
 
 const recordFile = (record: DirectoryPath): ReferencePath => `${record}${RECORD_FILE}`;
+
+/** Tests whether `ignore` excludes a directory's record. The loader always reads the root record, so it never is. */
+const ignoredRecord = (load: LoadResult): ((directory: DirectoryPath) => boolean) => {
+  const ignored = ignoreMatcher(load.settings.ignore);
+  return (directory) => directory !== "/" && ignored(recordFile(directory));
+};
 
 /** The root-relative git path that stands for a path's content: a file itself, or a directory's record. */
 const gitPath = (path: ReferencePath): string => (isDirectory(path) ? `${path.slice(1)}${RECORD_FILE}` : path.slice(1));
@@ -154,8 +160,10 @@ export class Maintainer {
     const load = await this.loader.load();
     const findings: MaintainFinding[] = [];
     const diagnostics: MaintainDiagnostic[] = [...load.diagnostics];
-    // A directory whose record failed to load already has a diagnostic; it is not reported as missing.
+    // A directory whose record failed to load already has a diagnostic, and one whose record is excluded
+    // by `ignore` is not maintained; neither is reported as missing.
     const broken = new Set(load.diagnostics.filter(({ kind }) => kind !== "invalid-setting").map(({ record }) => record));
+    const recordIgnored = ignoredRecord(load);
 
     const children = new Map<DirectoryPath, Set<ReferencePath>>();
     for (const path of [...load.directories, ...load.files]) {
@@ -170,7 +178,7 @@ export class Maintainer {
     for (const directory of load.directories) {
       const record = load.records.get(directory);
       if (!record) {
-        if (!broken.has(directory)) {
+        if (!broken.has(directory) && !recordIgnored(directory)) {
           findings.push({
             kind: "missing-record",
             path: directory,
@@ -223,6 +231,7 @@ export class Maintainer {
    * created or updated. A directory's description becomes its own record's `purpose`, creating the record
    * when missing, and the parent record (when there is one) gets a pointer to it.
    * `terms` replaces existing terms, an empty list removes them, and omitting it keeps them.
+   * A record excluded by `ignore` is never written.
    */
   async describe(path: string, description: string, terms?: string[]): Promise<DescribeResult> {
     if (description.trim() === "") throw new Error("the description must not be empty");
@@ -230,10 +239,15 @@ export class Maintainer {
     const load = await this.loader.load();
     const directories = new Set<string>(load.directories);
     const directory = isDirectory(path) ? path : directories.has(`${path}/`) ? `${path}/` : undefined;
+    const recordIgnored = ignoredRecord(load);
+    const refuseIgnored = (record: DirectoryPath) => {
+      if (recordIgnored(record)) throw new Error(`${recordFile(record)} is excluded by ignore, so it is never read or written`);
+    };
 
     if (directory !== undefined) {
       if (!directories.has(directory)) throw new Error(`${path} is not a crawled directory: it does not exist or is ignored`);
       const target = directory as DirectoryPath;
+      refuseIgnored(target);
       const written = await this.#update(load, target, (text) => describeDirectory(text, description, terms));
       if (target === "/") return { written };
       const parent = parentOf(target);
@@ -243,13 +257,18 @@ export class Maintainer {
 
     if (!new Set<string>(load.files).has(path)) throw new Error(`${path} is not a crawled file: it does not exist or is ignored`);
     const record = parentOf(path as ReferencePath);
+    refuseIgnored(record);
     if (!load.records.has(record) && !load.diagnostics.some((diagnostic) => diagnostic.record === record)) {
       throw new Error(`${recordFile(record)} does not exist; describe the directory ${record} first`);
     }
     return { written: await this.#update(load, record, (text) => describeFile(text ?? "", nameOf(path), description, terms)) };
   }
 
-  /** An entry whose child is on disk with the entry's kind but was not crawled, because `ignore` excludes it. */
+  /**
+   * An entry whose child is on disk with the entry's kind but was not crawled: `ignore` excludes it, or it is
+   * `.git` or a `.contextrie`, which the loader always skips. Checking the disk rather than only `ignoreMatcher`
+   * keeps entries for ignored paths that are gone reported as deleted.
+   */
   async #ignoredOnDisk(item: EntryItem): Promise<boolean> {
     if (item.name === "" || item.name === "." || item.name === ".." || item.name.includes("/")) return false;
     let stats: Stats;
