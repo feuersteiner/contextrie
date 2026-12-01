@@ -339,19 +339,32 @@ describe("Search.find", () => {
         "      references:",
         "        - path: /generated/refund.md",
         "  - generated/",
+        "  - vendor/",
         "ignore:",
         '  - "*.log"',
         "  - generated",
+        "  - vendor/.contextrie",
       ),
       "notes.log": "refund\n",
       "kept.md": "",
       "generated/.contextrie": lines("purpose: Refund output.", "entries: []"),
       "generated/refund.md": "refund\n",
+      "vendor/.contextrie": lines(
+        "purpose: Refund vendor code.",
+        "references:",
+        "  - path: /kept.md",
+        "    why: Refund guide cited by an ignored record.",
+        "entries:",
+        "  - lib.md: Refund library.",
+      ),
+      "vendor/lib.md": "nothing\n",
+      "vendor/readme.md": "refund\n",
     });
 
     const result = await new Search(root).find("refund");
 
-    expect(result.candidates.map(({ path }) => path)).toEqual(["/kept.md"]);
+    // The ignored nested record is not read, but the files of its directory are still searched.
+    expect(result.candidates.map(({ path }) => path)).toEqual(["/kept.md", "/vendor/readme.md"]);
     expect(result.candidates[0]?.reasons).toEqual([{ source: "description", words: ["refund"], text: "Refund guide." }]);
   });
 
