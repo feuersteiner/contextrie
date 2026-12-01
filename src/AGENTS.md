@@ -6,13 +6,13 @@
 - `src/index.ts`: the `Contextrie` main class; not a barrel.
 - `src/catalog/`: incoming placement, descriptions and record maintenance, and assessing change impacts.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
-- `src/mirror/`: refresh generated `## Contextrie` sections while preserving handwritten text.
+- `src/mirror/`: the `Mirror` command refreshes the generated `## Contextrie` section of each enabled, existing mirror file from its directory's record, keeping text outside the section byte for byte; it also exports the pure `renderSection` and `placeSection` functions.
 - `src/validate/`: check record shape, duplicates, missing targets, and cycles.
 - `src/loader/`: the `Loader` command crawls from the repository root, parses `.contextrie` records with `Bun.YAML`, reads root settings, applies `ignore`, and reports diagnostics; it also exports the `entryItems` and `resolveRepoPath` helpers.
 
-Each feature directory has an `index.ts` entry exporting its command class and owns its types in `types.ts`. Only the loader is implemented; the other command classes and type modules are empty placeholders.
+Each feature directory has an `index.ts` entry exporting its command class and owns its types in `types.ts`. The loader and mirror are implemented; the other command classes and type modules are empty placeholders.
 `Contextrie` takes the repository root and holds one command instance per feature: construct it as a readonly field in the constructor, passing the root or the `Loader`, and expose each operation through a thin delegating method. Features that crawl use `LoadResult.directories` and `LoadResult.files` so they respect `ignore`.
-Dependencies and references are catalog data, not a separate feature. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore`, and mirror writing remains unimplemented.
+Dependencies and references are catalog data, not a separate feature. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore`, and the mirror refreshes enabled mirror files for loaded records only.
 Import another feature's runtime exports through its `index.ts` and its types through its `types.ts`, using explicit `.ts` extensions and `import type` for types.
 Keep shared types in `src/types.ts` dependency-free; it must not import from feature directories.
 Keep public re-exports in `index.ts` and `types.ts`; source modules never import from these public entry points or re-export another feature's names.
