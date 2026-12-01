@@ -176,6 +176,81 @@ describe("placeSection", () => {
 
     // A backtick line whose info string contains a backtick does not open a fence.
     expect(placeSection("``` a`b\n## Contextrie\nold\n", SECTION).text).toBe(`\`\`\` a\`b\n${SECTION}`);
+
+    // A fence line followed by text does not close the fence.
+    const unclosedByText = "```\n``` not a closing fence\n## Contextrie\n```\n";
+    expect(placeSection(unclosedByText, SECTION)).toEqual({ text: `${unclosedByText}\n${SECTION}`, found: false });
+  });
+
+  test("a level-1 or level-2 setext heading ends the section", () => {
+    const before = "# Project\n\n";
+    const after = "Installation\n------------\n\nRun it.\n\nLicense\n=======\nMIT, handwritten.\n";
+    const refreshed = placeSection(`${before}## Contextrie\n\nOld.\n\n${after}`, SECTION).text;
+    expect(refreshed).toBe(`${before}${SECTION}\n${after}`);
+    expect(placeSection(refreshed, SECTION).text).toBe(refreshed);
+
+    // A setext heading starts at the first line of its paragraph, even with no blank line before it.
+    expect(placeSection("## Contextrie\nOld title\ncontinued\n===\nkept\n", SECTION).text).toBe(
+      `${SECTION}\nOld title\ncontinued\n===\nkept\n`,
+    );
+  });
+
+  test("thematic breaks, lazy list or quote text, code and lone `===` lines are not headings", () => {
+    const stale = [
+      "## Contextrie",
+      "",
+      "---",
+      "- item",
+      "---",
+      "> quote",
+      "===",
+      "",
+      "    indented code",
+      "---",
+      "",
+      "===",
+      "",
+      "",
+    ].join("\n");
+    expect(placeSection(`${stale}## Next\nkept\n`, SECTION).text).toBe(`${SECTION}\n## Next\nkept\n`);
+  });
+
+  test("ignores headings inside HTML blocks that end at a marker", () => {
+    for (const html of [
+      "<!--\n## Contextrie\nDisabled.\n-->\nHandwritten rule: never push.\n",
+      "<pre>\n\n## Contextrie\n</pre>\n",
+      "<?php\n## Contextrie\n?>\n",
+      "<![CDATA[\n## Contextrie\n]]>\n",
+      "<!DOCTYPE\n## Contextrie\n>\n",
+    ]) {
+      expect(placeSection(html, SECTION)).toEqual({ text: `${html}\n${SECTION}`, found: false });
+    }
+    // A comment closed on its own line hides nothing after it.
+    expect(placeSection("<!-- note -->\n## Contextrie\nold\n", SECTION).text).toBe(`<!-- note -->\n${SECTION}`);
+    // A heading inside a comment within the section does not end it.
+    expect(placeSection("## Contextrie\n<!--\n## Fake\n-->\nold\n## Real\nkept\n", SECTION).text).toBe(
+      `${SECTION}\n## Real\nkept\n`,
+    );
+  });
+
+  test("refuses instead of guessing whether a line is a heading", () => {
+    // An unclosed comment may hide the heading and everything after it.
+    expect(() => placeSection("<!--\n## Contextrie\n", SECTION)).toThrow("the file ends inside an unclosed HTML block");
+    // CommonMark may continue an HTML block through the heading line.
+    expect(() => placeSection("<div>\n## Contextrie\n</div>\n", SECTION)).toThrow('line 2: "## Contextrie" follows HTML');
+    // After HTML, a table row, or text followed by a list item, an underline may or may not make a heading.
+    for (const lines of ["<b>Install</b> now", "| a |", "Text\n2. not a list"]) {
+      expect(() => placeSection(`## Contextrie\n\n${lines}\n---\nkept\n`, SECTION)).toThrow(
+        "this underline may or may not make a heading",
+      );
+    }
+    // A less indented heading may end an indented fence that belongs to a list item.
+    expect(() => placeSection("## Contextrie\n\n- item\n  ```\n## Next\n  ```\n", SECTION)).toThrow(
+      "line 5: a heading here may or may not end the indented code fence or HTML block above it",
+    );
+    // Away from a section the same lines are left alone.
+    const elsewhere = "<b>x</b> y\n---\n\n- item\n  ```\n# Title\n  ```\n";
+    expect(placeSection(elsewhere, SECTION)).toEqual({ text: `${elsewhere}\n${SECTION}`, found: false });
   });
 
   test("refuses to place a section when the file ends inside an unclosed fence", () => {
@@ -349,6 +424,8 @@ describe("Mirror.refresh", () => {
       "twice/AGENTS.md": "## Contextrie\na\n## Contextrie\nb\n",
       "fenced/.contextrie": "purpose: Fenced.\nentries: []\n",
       "fenced/AGENTS.md": "```\nunclosed\n",
+      "commented/.contextrie": "purpose: Commented.\nentries: []\n",
+      "commented/AGENTS.md": "<!--\n## Contextrie\nDisabled.\n",
       "binary/.contextrie": "purpose: Binary.\nentries: []\n",
       "binary/AGENTS.md": invalid,
       "locked/.contextrie": "purpose: Locked.\nentries: []\n",
@@ -365,6 +442,7 @@ describe("Mirror.refresh", () => {
     expect(result.failures.map(({ path, record }) => [path, record])).toEqual([
       ["/.contextrie", "/"],
       ["/binary/AGENTS.md", "/binary/"],
+      ["/commented/AGENTS.md", "/commented/"],
       ["/fenced/AGENTS.md", "/fenced/"],
       ["/linked/AGENTS.md", "/linked/"],
       ["/locked/AGENTS.md", "/locked/"],
@@ -373,10 +451,12 @@ describe("Mirror.refresh", () => {
     const messages = result.failures.map(({ message }) => message);
     expect(messages[0]).toBe('mirror filename "nested/AGENTS.md" must not contain "/"');
     expect(messages[1]).toContain("not valid UTF-8");
-    expect(messages[2]).toContain("unclosed code fence");
-    expect(messages[3]).toContain("not a regular file");
-    expect(messages[4]).toStartWith("could not write:");
-    expect(messages[5]).toContain('found 2 "## Contextrie" sections');
+    expect(messages[2]).toContain("unclosed HTML block");
+    expect(messages[3]).toContain("unclosed code fence");
+    expect(messages[4]).toContain("not a regular file");
+    expect(messages[5]).toStartWith("could not write:");
+    expect(messages[6]).toContain('found 2 "## Contextrie" sections');
+    expect(await read(root, "commented/AGENTS.md")).toBe("<!--\n## Contextrie\nDisabled.\n");
     expect(new Uint8Array(await readFile(join(root, "binary", "AGENTS.md")))).toEqual(invalid);
     expect(await read(root, "locked/AGENTS.md")).toBe("Locked.\n");
     expect(await read(root, "target.md")).toBe("Link target.\n");

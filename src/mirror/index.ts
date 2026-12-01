@@ -67,51 +67,127 @@ export const renderSection = (directory: DirectoryPath, record: DirectoryRecord)
     .join("\n\n")}\n`;
 };
 
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+/** CommonMark HTML blocks that end at a marker, even across blank lines: raw text tags, comments, processing instructions, CDATA and declarations. */
+const MARKED_HTML: [start: RegExp, end: RegExp][] = [
+  [/^ {0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [/^ {0,3}<!--/, /-->/],
+  [/^ {0,3}<\?/, /\?>/],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
+  [/^ {0,3}<![A-Za-z]/, />/],
+];
+/** A list item or block quote line. */
+const CONTAINER_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)|>)/;
+const INDENTED = /^(?: {4}| {0,3}\t)/;
+
 /**
- * Locate every `## Contextrie` section: from a level-2 ATX heading whose text is `Contextrie` to the next ATX heading
- * of level 1 or 2, or the end of the text. Lines inside fenced code blocks are never headings.
+ * Locate every `## Contextrie` section: from a level-2 ATX heading whose text is `Contextrie` to the next ATX or setext
+ * heading of level 1 or 2, or the end of the text. Lines inside fenced code and marked HTML blocks are never headings.
+ * Throws instead of guessing when Markdown context decides whether a line is a heading that starts or ends a section.
  */
-const findSections = (text: string): { sections: { start: number; end: number }[]; unclosedFence: boolean } => {
+const findSections = (text: string): { start: number; end: number }[] => {
   const sections: { start: number; end: number }[] = [];
-  let fence = "";
   let open: number | undefined;
+  /** A fenced code block, or an HTML block that ends at a marker, with the indentation of its opening line. */
+  let block: { fence?: string; end?: RegExp; indent: number } | undefined;
+  /** Inside lines that follow an HTML line before the next blank line, where CommonMark may continue an HTML block. */
+  let html = false;
+  /**
+   * The lines since the last blank line or block boundary. An underline makes a setext heading of a `plain` run,
+   * a thematic break or lazy text after a list item or quote (`container`), and is undecidable after HTML or a table row.
+   */
+  let run: { start: number; kind: "plain" | "container" | "ambiguous" } | undefined;
+  const close = (end: number) => {
+    if (open !== undefined) sections.push({ start: open, end });
+    open = undefined;
+  };
   let offset = 0;
-  for (const raw of text.split("\n")) {
+  for (const [index, raw] of text.split("\n").entries()) {
     const start = offset;
     offset += raw.length + 1;
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const [, marker = "", info = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-    if (fence) {
+    const refuse = (reason: string) => new Error(`line ${index + 1}: ${reason}`);
+    const atx = ATX_HEADING.exec(line);
+    const level = atx?.[1]?.length ?? 0;
+    // The optional closing sequence of `#` characters is not part of the heading text.
+    const isStart = level === 2 && (atx?.[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "") === "Contextrie";
+    const underline = SETEXT_UNDERLINE.test(line);
+
+    if (block) {
+      // An indented block may sit in a list item that a less indented line ends, so that line may be a heading.
+      if ((open !== undefined || isStart) && (level === 1 || level === 2 || underline) && line.search(/\S/) < block.indent) {
+        throw refuse("a heading here may or may not end the indented code fence or HTML block above it; unindent the block");
+      }
+      const [, marker = "", info = ""] = FENCE.exec(line) ?? [];
       // A closing fence uses the opening character, is at least as long, and has nothing after it.
-      if (marker.charAt(0) === fence.charAt(0) && marker.length >= fence.length && !info.trim()) fence = "";
+      const closesFence =
+        block.fence !== undefined && marker.charAt(0) === block.fence.charAt(0) && marker.length >= block.fence.length && !info.trim();
+      if (closesFence || block.end?.test(line)) block = undefined;
+      run = undefined;
       continue;
     }
+    if (!line.trim()) {
+      run = undefined;
+      html = false;
+      continue;
+    }
+    const [, marker = "", info = ""] = FENCE.exec(line) ?? [];
     // A backtick fence's info string cannot contain a backtick.
     if (marker && !(marker.startsWith("`") && info.includes("`"))) {
-      fence = marker;
+      block = { fence: marker, indent: line.search(/\S/) };
+      run = undefined;
       continue;
     }
-    const heading = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$/.exec(line);
-    if (!heading) continue;
-    if (open !== undefined) sections.push({ start: open, end: start });
-    // The optional closing sequence of `#` characters is not part of the heading text.
-    const title = (heading[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "");
-    open = heading[1] === "##" && title === "Contextrie" ? start : undefined;
+    const marked = MARKED_HTML.find(([opening]) => opening.test(line));
+    if (marked) {
+      if (!marked[1].test(line)) block = { end: marked[1], indent: line.search(/\S/) };
+      run = undefined;
+      continue;
+    }
+    if (atx) {
+      if (level <= 2) {
+        // After an HTML line this may be HTML rather than a heading; ending the section here anyway only keeps more text.
+        close(start);
+        if (isStart && html) throw refuse('"## Contextrie" follows HTML without a blank line, so it may be part of the HTML; add a blank line before it');
+        if (isStart) open = start;
+      }
+      run = undefined;
+      continue;
+    }
+    if (underline && run) {
+      if (run.kind === "plain") close(run.start);
+      else if (run.kind === "ambiguous" && open !== undefined) {
+        throw refuse("this underline may or may not make a heading of the lines above it; add a blank line before them or use an ATX heading");
+      }
+      run = undefined;
+      continue;
+    }
+    // Without a paragraph, `---` is a thematic break and an indented line is code, while `===` starts a paragraph.
+    if (!run && (INDENTED.test(line) || (underline && line.trim().startsWith("-")))) continue;
+    if (/^ {0,3}</.test(line)) html = true;
+    const ambiguous = html || /^ {0,3}\|/.test(line);
+    const container = CONTAINER_START.test(line);
+    if (!run) run = { start, kind: ambiguous ? "ambiguous" : container ? "container" : "plain" };
+    else if (run.kind === "plain" && (ambiguous || container)) run.kind = "ambiguous";
   }
-  if (open !== undefined) sections.push({ start: open, end: text.length });
-  return { sections, unclosedFence: fence !== "" };
+  if (block?.fence !== undefined) throw new Error("the file ends inside an unclosed code fence; close it so the section can be found");
+  if (block) throw new Error("the file ends inside an unclosed HTML block; close it so the section can be found");
+  close(text.length);
+  return sections;
 };
 
 /**
  * Return `text` with its `## Contextrie` section replaced by `section`, or with `section` appended after a blank line
  * when there is none. Text outside the section is kept byte for byte, and the section uses the file's line ending.
- * Throws when the section cannot be placed safely: several sections, or the text ends inside an unclosed code fence.
+ * Throws when the section cannot be placed safely: several sections, an unclosed code fence or HTML block at the end,
+ * or a line that Markdown context alone decides is or is not a heading next to the section.
  */
 export const placeSection = (text: string, section: string): { text: string; found: boolean } => {
   const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = text.slice(bom.length);
-  const { sections, unclosedFence } = findSections(body);
-  if (unclosedFence) throw new Error("the file ends inside an unclosed code fence; close it so the section can be found");
+  const sections = findSections(body);
   if (sections.length > 1) throw new Error(`found ${sections.length} "${HEADING}" sections; keep only one`);
   const eol = /^[^\n]*\r\n/.test(body) ? "\r\n" : "\n";
   const generated = section.replaceAll("\n", eol);
