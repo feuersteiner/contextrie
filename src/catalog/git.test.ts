@@ -76,8 +76,8 @@ describe("parseRawDiff", () => {
 
     expect(changes.renames).toEqual([{ from: "old name.md", to: "new name.md" }]);
     expect([...changes.deleted]).toEqual([["docs/gone.md", "ccc"]]);
-    expect([...changes.modified]).toEqual(["docs/a.md"]);
-    expect(parseRawDiff("")).toEqual({ renames: [], deleted: new Map(), modified: new Set() });
+    expect([...changes.modified]).toEqual([["docs/a.md", { source: "aaa", target: "bbb" }]]);
+    expect(parseRawDiff("")).toEqual({ renames: [], deleted: new Map(), modified: new Map() });
   });
 });
 
@@ -133,6 +133,7 @@ describe("diffChanges, hashFiles and readAtBase", () => {
     });
     const base = (await git(root, "rev-parse", "HEAD")).trim();
     const gone = (await git(root, "rev-parse", "HEAD:src/gone.ts")).trim();
+    const edit = (await git(root, "rev-parse", "HEAD:src/edit.ts")).trim();
     await writeFile(join(root, "src/edit.ts"), "after\n");
     await rm(join(root, "src/gone.ts"));
     await git(root, "mv", "src/old.ts", "src/new.ts");
@@ -142,7 +143,7 @@ describe("diffChanges, hashFiles and readAtBase", () => {
 
     expect(changes.renames).toEqual([{ from: "old.ts", to: "new.ts" }]);
     expect([...changes.deleted]).toEqual([["gone.ts", gone]]);
-    expect([...changes.modified]).toEqual(["edit.ts"]);
+    expect([...changes.modified]).toEqual([["edit.ts", { source: edit, target: "0".repeat(edit.length) }]]);
 
     expect(await hashFiles(join(root, "src"), ["keep.ts", "new.ts"])).toEqual([
       (await git(root, "rev-parse", "HEAD:src/keep.ts")).trim(),

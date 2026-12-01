@@ -22,6 +22,7 @@ export type {
   MaintainFindingKind,
   MaintainFinding,
   GitDiagnostic,
+  PathDiagnostic,
   MaintainDiagnostic,
   MaintainOptions,
   MaintainResult,

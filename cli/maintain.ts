@@ -14,7 +14,7 @@ or write an agent-supplied description to the record that owns <path>.
 Options:
   --root <dir>          Repository root (default: the current directory).
   --since <ref>         Base ref for moves and edits, compared with the working tree (default: HEAD).
-  --no-git              Skip moves and edits.
+  --no-git              Skip moves and edits; cannot be combined with --since.
   --json                Print the findings and diagnostics as JSON.
   --description <text>  The description to write (describe).
   --terms <a,b>         Comma-separated terms to write (describe); they replace existing terms, "" removes them.
@@ -99,6 +99,7 @@ export const run = async (args: string[], io: CliIO): Promise<number> => {
   if (values.description !== undefined || values.terms !== undefined) {
     return usageError(io, "--description and --terms apply only to describe");
   }
+  if (values.since !== undefined && values["no-git"]) return usageError(io, "--since needs git, so it cannot be combined with --no-git");
   let result: MaintainResult;
   try {
     result = await contextrie.maintain({ since: values.since, git: !values["no-git"] });

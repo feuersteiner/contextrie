@@ -124,6 +124,7 @@ describe("contextrie maintain", () => {
       ["--since"],
       ["extra"],
       ["--description", "Text."],
+      ["--since", "HEAD~1", "--no-git"],
       ["describe"],
       ["describe", "/a.md"],
       ["describe", "/a.md", "--description", "  "],
@@ -155,7 +156,32 @@ describe("contextrie maintain", () => {
   });
 });
 
+describe("contextrie maintain with an unreadable root", () => {
+  test("reports only the load problem, not a git failure", async () => {
+    const root = join(await fixture({}), "missing");
+
+    const { code, stdout, stderr } = await maintain("--root", root);
+
+    expect(code).toBe(1);
+    expect(stdout).toBe("0 findings, 1 diagnostic.\n");
+    expect(stderr).toStartWith("contextrie maintain: unreadable /: ");
+    expect(stderr).not.toContain("moves and edits were not checked");
+  });
+});
+
 describe("contextrie maintain describe", () => {
+  test("refuses a directory whose parent record failed to load and writes nothing", async () => {
+    const root = await fixture({ ".contextrie": "purpose: [unclosed\n", "docs/guide.md": "" });
+
+    const { code, stdout, stderr } = await maintain("describe", "/docs/", "--description", "Guides.", "--root", root);
+
+    expect({ code, stdout }).toEqual({ code: 1, stdout: "" });
+    expect(stderr).toStartWith(
+      "contextrie maintain describe: /.contextrie cannot be edited until this load problem is fixed: ",
+    );
+    expect(await Bun.file(join(root, "docs/.contextrie")).exists()).toBe(false);
+  });
+
   test("writes the description and terms, then reports no change on a repeat", async () => {
     const root = await fixture({ ".contextrie": "purpose: Root.\n# Keep me.\nentries:\n  - a.md: A.\n", "a.md": "", "b.md": "" });
 

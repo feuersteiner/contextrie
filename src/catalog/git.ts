@@ -15,7 +15,11 @@ export interface GitChanges {
   renames: { from: string; to: string }[];
   /** Deleted paths and their blob ids at the base. */
   deleted: Map<string, string>;
-  modified: Set<string>;
+  /**
+   * Modified paths with their blob ids at the base (`source`) and now (`target`). Git leaves `target`
+   * all zeros when the working-tree file differs from the index, because it does not hash it.
+   */
+  modified: Map<string, { source: string; target: string }>;
 }
 
 const decoder = new TextDecoder();
@@ -72,21 +76,21 @@ export const resolveBase = async (root: string, ref: string): Promise<{ commit: 
 
 /** Parse `git diff --raw -z` output: `:<modes> <src> <dst> <status>\0<path>\0`, with a second path for renames and copies. */
 export const parseRawDiff = (output: string): GitChanges => {
-  const changes: GitChanges = { renames: [], deleted: new Map(), modified: new Set() };
+  const changes: GitChanges = { renames: [], deleted: new Map(), modified: new Map() };
   const tokens = output.split("\0");
   let index = 0;
   while (index < tokens.length) {
     const header = tokens[index++];
     if (!header) continue;
-    const [, , source, , status = ""] = header.slice(1).split(" ");
+    const [, , source = "", target = "", status = ""] = header.slice(1).split(" ");
     const path = tokens[index++] ?? "";
     if (status.startsWith("R") || status.startsWith("C")) {
       const to = tokens[index++] ?? "";
       if (status.startsWith("R")) changes.renames.push({ from: path, to });
-    } else if (status === "D" && source) {
+    } else if (status === "D") {
       changes.deleted.set(path, source);
     } else if (status === "M") {
-      changes.modified.add(path);
+      changes.modified.set(path, { source, target });
     }
   }
   return changes;

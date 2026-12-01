@@ -1,8 +1,8 @@
 import { YAML } from "bun";
-import type { Stats } from "node:fs";
-import { lstat, readFile, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, lstat, readFile, writeFile } from "node:fs/promises";
 import { entryItems, ignoreMatcher, resolveRepoPath, type Loader } from "../loader/index.ts";
-import type { DirectoryPath, EntryItem, LoadResult } from "../loader/types.ts";
+import type { DirectoryPath, EntryItem, LoadDiagnostic, LoadResult } from "../loader/types.ts";
 import type { DirectoryRecord, ReferencePath } from "../types.ts";
 import { addPointer, describeDirectory, describeFile } from "./describe.ts";
 import { diffChanges, hashFiles, readAtBase, resolveBase, type GitChanges } from "./git.ts";
@@ -17,12 +17,22 @@ import type {
 
 const RECORD_FILE = ".contextrie";
 
+const BYTE_ORDER_MARK = "﻿";
+
 const KIND_ORDER: MaintainFindingKind[] = ["missing-record", "added", "deleted", "moved", "edited"];
 
 /** A path flagged as added or deleted, with the record that should describe it. */
 interface Change {
   path: ReferencePath;
   record: DirectoryPath;
+}
+
+/** A record's text before and after an edit, computed before anything is written. */
+interface RecordEdit {
+  file: ReferencePath;
+  absolute: string;
+  before: string | undefined;
+  after: string;
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -35,6 +45,9 @@ const isMissing = (error: unknown): boolean =>
 /** Base records get the loader's only narrowing too: the top level is a mapping. */
 const isRecordMapping = (value: unknown): value is DirectoryRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Git writes an all-zero id for a working-tree file it did not hash. */
+const isUnknownId = (id: string): boolean => /^0+$/.test(id);
 
 const isDirectory = (path: string): boolean => path.endsWith("/");
 
@@ -57,6 +70,10 @@ const ignoredRecord = (load: LoadResult): ((directory: DirectoryPath) => boolean
   const ignored = ignoreMatcher(load.settings.ignore);
   return (directory) => directory !== "/" && ignored(recordFile(directory));
 };
+
+/** The load problem of a record that exists but failed to load, if any. */
+const loadProblem = (load: LoadResult, record: DirectoryPath): LoadDiagnostic | undefined =>
+  load.diagnostics.find((diagnostic) => diagnostic.record === record && diagnostic.kind !== "invalid-setting");
 
 /** The root-relative git path that stands for a path's content: a file itself, or a directory's record. */
 const gitPath = (path: ReferencePath): string => (isDirectory(path) ? `${path.slice(1)}${RECORD_FILE}` : path.slice(1));
@@ -87,9 +104,40 @@ const moved = (from: Change, to: Change): MaintainFinding => ({
 });
 
 /**
+ * Keep the regular files git can hash, with their sizes; a directory stands for its record. A file
+ * that cannot be inspected or read becomes a diagnostic naming the check that needed it, and the run goes on.
+ */
+const readableFiles = async (
+  root: string,
+  changes: Change[],
+  purpose: string,
+  diagnostics: MaintainDiagnostic[],
+): Promise<{ change: Change; size: number }[]> => {
+  const files: { change: Change; size: number }[] = [];
+  for (const change of changes) {
+    const absolute = resolveRepoPath(root, `/${gitPath(change.path)}`);
+    try {
+      const stats = await lstat(absolute);
+      // Git cannot hash a dangling symbolic link, so only regular files are kept.
+      if (!stats.isFile()) continue;
+      await access(absolute, constants.R_OK);
+      files.push({ change, size: stats.size });
+    } catch (error) {
+      diagnostics.push({
+        kind: "inaccessible",
+        path: change.path,
+        record: change.record,
+        message: `could not read it ${purpose} (${messageOf(error)})`,
+      });
+    }
+  }
+  return files;
+};
+
+/**
  * Pair deletions with additions: first through git's rename detection, then by identical content,
  * comparing the deleted path's blob at the base with the added file on disk. A directory pairs through
- * its record. Content pairs count only when exactly one deletion and one addition share a blob.
+ * its record. Content pairs count only when exactly one deletion and one addition share a non-empty blob.
  */
 const pairMoves = async (
   root: string,
@@ -97,6 +145,7 @@ const pairMoves = async (
   additions: Change[],
   deletions: Change[],
   records: LoadResult["records"],
+  diagnostics: MaintainDiagnostic[],
 ): Promise<{ moves: MaintainFinding[]; additions: Change[]; deletions: Change[] }> => {
   const gone = new Map(deletions.map((change) => [gitPath(change.path), change]));
   const fresh = new Map(additions.map((change) => [gitPath(change.path), change]));
@@ -119,13 +168,13 @@ const pairMoves = async (
     if (blob) sources.set(blob, [...(sources.get(blob) ?? []), change]);
   }
   if (sources.size > 0) {
-    const targets: Change[] = [];
-    for (const change of fresh.values()) {
-      if (isDirectory(change.path) && !records.has(change.path as DirectoryPath)) continue;
-      // Only regular files are hashed: git cannot hash a dangling symbolic link.
-      const stats = await lstat(resolveRepoPath(root, `/${gitPath(change.path)}`));
-      if (stats.isFile()) targets.push(change);
-    }
+    const candidates = [...fresh.values()].filter(
+      (change) => !isDirectory(change.path) || records.has(change.path as DirectoryPath),
+    );
+    // Empty content proves nothing, and git's rename detection skips empty files as well.
+    const targets = (await readableFiles(root, candidates, "to detect moves", diagnostics))
+      .filter(({ size }) => size > 0)
+      .map(({ change }) => change);
     const blobs = await hashFiles(root, targets.map((change) => gitPath(change.path)));
     const matches = new Map<string, Change[]>();
     targets.forEach((change, index) => {
@@ -153,7 +202,7 @@ export class Maintainer {
   /**
    * Flag directories without a record, children without entries, entries without children, moves,
    * and described files that changed in git while their entries did not. Paths excluded by the root
-   * `ignore` setting are skipped.
+   * `ignore` setting are skipped. A path that cannot be inspected becomes a diagnostic.
    */
   async maintain({ since = "HEAD", git = true }: MaintainOptions = {}): Promise<MaintainResult> {
     const root = this.loader.root;
@@ -172,9 +221,10 @@ export class Maintainer {
       children.set(parent, (children.get(parent) ?? new Set()).add(path));
     }
 
-    let additions: Change[] = [];
-    let deletions: Change[] = [];
-    const described: EntryItem[] = [];
+    const additions: Change[] = [];
+    // Keyed by path, so duplicate entries for one path give one finding.
+    const deletions = new Map<ReferencePath, Change>();
+    const described = new Map<ReferencePath, EntryItem>();
     for (const directory of load.directories) {
       const record = load.records.get(directory);
       if (!record) {
@@ -194,31 +244,40 @@ export class Maintainer {
       for (const path of present) if (!listed.has(path)) additions.push({ path, record: directory });
       for (const item of items) {
         if (present.has(item.path)) {
-          if (item.kind === "file") described.push(item);
-        } else if (!(await this.#ignoredOnDisk(item))) {
-          deletions.push({ path: item.path, record: directory });
+          if (item.kind === "file" && !described.has(item.path)) described.set(item.path, item);
+          continue;
+        }
+        const state = await this.#uncrawled(item);
+        if (state === "gone") {
+          deletions.set(item.path, { path: item.path, record: directory });
+        } else if (state instanceof Error) {
+          diagnostics.push({
+            kind: "inaccessible",
+            path: item.path,
+            record: directory,
+            message: `could not check the entry's target on disk (${state.message}); the entry was not maintained`,
+          });
         }
       }
     }
 
     let base: string | undefined;
-    if (git) {
+    let unpaired = { additions, deletions: [...deletions.values()] };
+    // A root that cannot be listed already has a load diagnostic; git would only fail on it again.
+    if (git && load.directories.includes("/")) {
       const resolved = await resolveBase(root, since);
       if ("problem" in resolved) {
         diagnostics.push({ kind: "git", path: "/", message: `${resolved.problem}; moves and edits were not checked` });
       } else {
         base = resolved.commit;
         const changes = await diffChanges(root, base);
-        const paired = await pairMoves(root, changes, additions, deletions, load.records);
+        const paired = await pairMoves(root, changes, unpaired.additions, unpaired.deletions, load.records, diagnostics);
         findings.push(...paired.moves);
-        additions = paired.additions;
-        deletions = paired.deletions;
-        const edits = await this.#edits(described, changes, base, since);
-        findings.push(...edits.findings);
-        diagnostics.push(...edits.diagnostics);
+        unpaired = paired;
+        findings.push(...(await this.#edits([...described.values()], changes, base, since, diagnostics)));
       }
     }
-    findings.push(...additions.map(added), ...deletions.map(deleted));
+    findings.push(...unpaired.additions.map(added), ...unpaired.deletions.map(deleted));
     findings.sort(
       (a, b) => compare(a.path, b.path) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || compare(a.from ?? "", b.from ?? ""),
     );
@@ -231,7 +290,8 @@ export class Maintainer {
    * created or updated. A directory's description becomes its own record's `purpose`, creating the record
    * when missing, and the parent record (when there is one) gets a pointer to it.
    * `terms` replaces existing terms, an empty list removes them, and omitting it keeps them.
-   * A record excluded by `ignore` is never written.
+   * Every edit is computed before anything is written, so a refused edit writes nothing. Records that
+   * failed to load are refused, and a record excluded by `ignore` is never written.
    */
   async describe(path: string, description: string, terms?: string[]): Promise<DescribeResult> {
     if (description.trim() === "") throw new Error("the description must not be empty");
@@ -248,58 +308,81 @@ export class Maintainer {
       if (!directories.has(directory)) throw new Error(`${path} is not a crawled directory: it does not exist or is ignored`);
       const target = directory as DirectoryPath;
       refuseIgnored(target);
-      const written = await this.#update(load, target, (text) => describeDirectory(text, description, terms));
-      if (target === "/") return { written };
+      const edits = [await this.#edit(load, target, (text) => describeDirectory(text, description, terms))];
       const parent = parentOf(target);
-      if (!load.records.has(parent)) return { written };
-      return { written: [...written, ...(await this.#update(load, parent, (text) => addPointer(text ?? "", nameOf(target))))] };
+      // A parent record that exists but failed to load is refused by #edit, not skipped.
+      if (target !== "/" && !recordIgnored(parent) && (load.records.has(parent) || loadProblem(load, parent))) {
+        edits.push(await this.#edit(load, parent, (text) => addPointer(text ?? "", nameOf(target))));
+      }
+      return { written: await this.#write(edits) };
     }
 
     if (!new Set<string>(load.files).has(path)) throw new Error(`${path} is not a crawled file: it does not exist or is ignored`);
     const record = parentOf(path as ReferencePath);
     refuseIgnored(record);
-    if (!load.records.has(record) && !load.diagnostics.some((diagnostic) => diagnostic.record === record)) {
+    if (!load.records.has(record) && !loadProblem(load, record)) {
       throw new Error(`${recordFile(record)} does not exist; describe the directory ${record} first`);
     }
-    return { written: await this.#update(load, record, (text) => describeFile(text ?? "", nameOf(path), description, terms)) };
+    const edit = await this.#edit(load, record, (text) => describeFile(text ?? "", nameOf(path), description, terms));
+    return { written: await this.#write([edit]) };
   }
 
   /**
-   * An entry whose child is on disk with the entry's kind but was not crawled: `ignore` excludes it, or it is
-   * `.git` or a `.contextrie`, which the loader always skips. Checking the disk rather than only `ignoreMatcher`
-   * keeps entries for ignored paths that are gone reported as deleted.
+   * Where the target of an entry that was not crawled is: still on disk with the entry's kind, because
+   * `ignore` excludes it or it is `.git` or a `.contextrie`, which the loader always skips; gone; or not
+   * inspectable, returned as the error. Checking the disk rather than only `ignoreMatcher` keeps entries
+   * for ignored paths that are gone reported as deleted.
    */
-  async #ignoredOnDisk(item: EntryItem): Promise<boolean> {
-    if (item.name === "" || item.name === "." || item.name === ".." || item.name.includes("/")) return false;
-    let stats: Stats;
+  async #uncrawled(item: EntryItem): Promise<"on disk" | "gone" | Error> {
+    if (item.name === "" || item.name === "." || item.name === ".." || item.name.includes("/")) return "gone";
     try {
-      stats = await lstat(resolveRepoPath(this.loader.root, item.path));
+      const stats = await lstat(resolveRepoPath(this.loader.root, item.path));
+      return stats.isDirectory() === (item.kind === "directory") ? "on disk" : "gone";
     } catch (error) {
-      if (isMissing(error)) return false;
-      throw error;
+      if (isMissing(error)) return "gone";
+      return error instanceof Error ? error : new Error(String(error));
     }
-    return stats.isDirectory() === (item.kind === "directory");
   }
 
-  /** Described files modified since `base` whose entries are unchanged in their record at `base`. */
+  /**
+   * Described files whose content changed since `base` while their entries are unchanged in their record
+   * at `base`. A mode-only change keeps the blob id, so it is not an edit.
+   */
   async #edits(
     described: EntryItem[],
     changes: GitChanges,
     base: string,
     since: string,
-  ): Promise<{ findings: MaintainFinding[]; diagnostics: MaintainDiagnostic[] }> {
+    diagnostics: MaintainDiagnostic[],
+  ): Promise<MaintainFinding[]> {
+    const root = this.loader.root;
     const findings: MaintainFinding[] = [];
-    const diagnostics: MaintainDiagnostic[] = [];
-    const candidates = described.filter(({ path }) => changes.modified.has(path.slice(1)));
+    const idsOf = (path: ReferencePath) => changes.modified.get(path.slice(1)) ?? { source: "", target: "" };
+    const modified = described.filter(({ path }) => changes.modified.has(path.slice(1)));
+    // Hash the working-tree files whose id git left unknown; one that cannot be read counts as changed.
+    const unknown = modified.filter(({ path }) => isUnknownId(idsOf(path).target));
+    const readable = await readableFiles(
+      root,
+      unknown.map(({ path }) => ({ path, record: parentOf(path) })),
+      "to compare its content",
+      diagnostics,
+    );
+    const hashes = await hashFiles(root, readable.map(({ change }) => gitPath(change.path)));
+    const current = new Map(readable.map(({ change }, index) => [change.path, hashes[index]]));
+    const candidates = modified.filter(({ path }) => {
+      const { source, target } = idsOf(path);
+      return (isUnknownId(target) ? current.get(path) : target) !== source;
+    });
+
     const records = [...new Set(candidates.map(({ path }) => parentOf(path)))];
-    const texts = await readAtBase(this.loader.root, base, records.map(gitPath));
+    const texts = await readAtBase(root, base, records.map(gitPath));
     records.forEach((record, index) => {
       const text = texts[index];
       // A record that did not exist at the base is new, so all its entries changed.
       if (text === undefined) return;
       let data: unknown;
       try {
-        data = YAML.parse(text);
+        data = YAML.parse(text.startsWith(BYTE_ORDER_MARK) ? text.slice(1) : text);
       } catch (error) {
         diagnostics.push({
           kind: "git",
@@ -322,28 +405,35 @@ export class Maintainer {
         }
       }
     });
-    return { findings, diagnostics };
+    return findings;
   }
 
   /**
-   * Apply `edit` to a record's text, `undefined` when the record does not exist yet, and write the
-   * result when it changed. Returns the record file when written. Records that failed to load are refused.
+   * Compute a record's new text with `edit`, which receives `undefined` when the record does not exist yet.
+   * Throws, naming the record, when the record failed to load or the edit is unsafe.
    */
-  async #update(load: LoadResult, record: DirectoryPath, edit: (text: string | undefined) => string): Promise<ReferencePath[]> {
+  async #edit(load: LoadResult, record: DirectoryPath, edit: (text: string | undefined) => string): Promise<RecordEdit> {
     const file = recordFile(record);
-    const problem = load.diagnostics.find((diagnostic) => diagnostic.record === record && diagnostic.kind !== "invalid-setting");
+    const problem = loadProblem(load, record);
     if (problem) throw new Error(`${file} cannot be edited until this load problem is fixed: ${problem.message}`);
     const absolute = resolveRepoPath(this.loader.root, file);
     const before = load.records.has(record) ? await readFile(absolute, "utf8") : undefined;
-    let after: string;
     try {
-      after = edit(before);
+      return { file, absolute, before, after: edit(before) };
     } catch (error) {
       throw new Error(`${file}: ${messageOf(error)}`, { cause: error });
     }
-    if (after === before) return [];
-    // A new record is created exclusively, so a record written since loading is never overwritten.
-    await writeFile(absolute, after, before === undefined ? { flag: "wx" } : {});
-    return [file];
+  }
+
+  /** Write the edits that change their record, in order, and return the record files written. */
+  async #write(edits: RecordEdit[]): Promise<ReferencePath[]> {
+    const written: ReferencePath[] = [];
+    for (const { file, absolute, before, after } of edits) {
+      if (after === before) continue;
+      // A new record is created exclusively, so a record written since loading is never overwritten.
+      await writeFile(absolute, after, before === undefined ? { flag: "wx" } : {});
+      written.push(file);
+    }
+    return written;
   }
 }

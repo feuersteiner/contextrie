@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Loader } from "../loader/index.ts";
@@ -214,6 +214,32 @@ describe("Maintainer.maintain without git", () => {
       { kind: "deleted", path: "/src/a.ts", record: "/" },
     ]);
   });
+
+  test("reports an entry whose target cannot be inspected as a diagnostic and goes on", async () => {
+    const long = `${"x".repeat(300)}.md`;
+    const root = await fixture({ ".contextrie": `purpose: Root.\nentries:\n  - ${long}: Too long.\n`, "new.md": "" });
+
+    const result = await maintainer(root).maintain({ git: false });
+
+    expect(result.findings.map(({ kind, path }) => ({ kind, path }))).toEqual([{ kind: "added", path: "/new.md" }]);
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "inaccessible",
+        path: `/${long}`,
+        record: "/",
+        message: expect.stringMatching(/^could not check the entry's target on disk \(.*ENAMETOOLONG.*\); the entry was not maintained$/),
+      },
+    ]);
+  });
+
+  test("reports only the load problem for a root that cannot be listed", async () => {
+    const root = join(await fixture({}), "missing");
+
+    const result = await maintainer(root).maintain();
+
+    expect(result.findings).toEqual([]);
+    expect(result.diagnostics.map(({ kind, path }) => ({ kind, path }))).toEqual([{ kind: "unreadable", path: "/" }]);
+  });
 });
 
 describe("Maintainer.maintain with git", () => {
@@ -335,6 +361,74 @@ describe("Maintainer.maintain with git", () => {
       { kind: "added", path: "/three.md", record: "/" },
       { kind: "deleted", path: "/two.md", record: "/" },
     ]);
+  });
+
+  test("does not pair empty files by content", async () => {
+    const root = await repository({
+      ".contextrie": "purpose: Root.\nentries:\n  - a/\n  - b/\n",
+      "a/.contextrie": "purpose: A.\nentries:\n  - .gitkeep: Keeps the directory.\n",
+      "a/.gitkeep": "",
+      "b/.contextrie": "purpose: B.\nentries: []\n",
+    });
+    await rm(join(root, "a/.gitkeep"));
+    await writeFile(join(root, "b/__init__.py"), "");
+
+    expect(await kinds(root)).toEqual([
+      { kind: "deleted", path: "/a/.gitkeep", record: "/a/" },
+      { kind: "added", path: "/b/__init__.py", record: "/b/" },
+    ]);
+  });
+
+  test.skipIf(process.getuid?.() === 0)("reports an added file it cannot read as a diagnostic and goes on", async () => {
+    const root = await repository({
+      ".contextrie": "purpose: Root.\nentries:\n  - old.md: Notes.\n",
+      "old.md": "moved notes\n",
+    });
+    await rename(join(root, "old.md"), join(root, "new.md"));
+    await writeFile(join(root, "locked.md"), "secret\n");
+    await chmod(join(root, "locked.md"), 0o000);
+
+    const result = await maintainer(root).maintain();
+    await chmod(join(root, "locked.md"), 0o644);
+
+    expect(result.findings.map(({ kind, path }) => ({ kind, path }))).toEqual([
+      { kind: "added", path: "/locked.md" },
+      { kind: "moved", path: "/new.md" },
+    ]);
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "inaccessible",
+        path: "/locked.md",
+        record: "/",
+        message: expect.stringMatching(/^could not read it to detect moves \(.*EACCES.*\)$/),
+      },
+    ]);
+  });
+
+  test("reports duplicate entries for one missing path once, with or without git", async () => {
+    const root = await repository({
+      ".contextrie": "purpose: Root.\nentries:\n  - gone.md: First.\n  - gone.md: Second.\n",
+      "gone.md": "gone\n",
+    });
+    await rm(join(root, "gone.md"));
+
+    expect(await kinds(root)).toEqual([{ kind: "deleted", path: "/gone.md", record: "/" }]);
+    expect(await kinds(root, { git: false })).toEqual([{ kind: "deleted", path: "/gone.md", record: "/" }]);
+  });
+
+  test("does not count a mode-only change as an edit", async () => {
+    const root = await repository({
+      ".contextrie": "purpose: Root.\nentries:\n  - run.sh: Runs it.\n",
+      "run.sh": "echo hi\n",
+    });
+    const base = (await git(root, "rev-parse", "HEAD")).trim();
+    await chmod(join(root, "run.sh"), 0o755);
+
+    expect(await kinds(root)).toEqual([]);
+    await commit(root, "make executable");
+    expect(await kinds(root, { since: base })).toEqual([]);
+    await writeFile(join(root, "run.sh"), "echo changed\n");
+    expect(await kinds(root, { since: base })).toEqual([{ kind: "edited", path: "/run.sh", record: "/" }]);
   });
 
   test("flags a described file edited while its entry did not change", async () => {
@@ -478,6 +572,27 @@ describe("Maintainer.describe", () => {
     expect(await maintainer(root).describe("/a.md", "New.")).toEqual({ written: ["/.contextrie"] });
     expect(await readFile(join(root, ".contextrie"), "utf8")).toBe("purpose: Root.\nentries:\n  - a.md: New.\n");
     expect(await maintainer(root).describe("/a.md", "New.")).toEqual({ written: [] });
+  });
+
+  test("refuses a directory describe when the parent record cannot take the pointer, writing nothing", async () => {
+    const broken = await fixture({ ".contextrie": "purpose: [unclosed\n", "docs/guide.md": "" });
+    await expect(maintainer(broken).describe("/docs/", "Guides.")).rejects.toThrow(
+      "/.contextrie cannot be edited until this load problem is fixed",
+    );
+    expect(await Bun.file(join(broken, "docs/.contextrie")).exists()).toBe(false);
+
+    const flow = await fixture({
+      ".contextrie": "purpose: Root.\nentries: [a.md]\n",
+      "a.md": "",
+      "docs/.contextrie": "purpose: Old.\nentries: []\n",
+      "fresh/x.md": "",
+    });
+    await expect(maintainer(flow).describe("/fresh/", "Fresh.")).rejects.toThrow(
+      "/.contextrie: cannot edit this record safely: entries is written in flow style; edit it by hand",
+    );
+    expect(await Bun.file(join(flow, "fresh/.contextrie")).exists()).toBe(false);
+    await expect(maintainer(flow).describe("/docs/", "New.")).rejects.toThrow("entries is written in flow style");
+    expect(await readFile(join(flow, "docs/.contextrie"), "utf8")).toBe("purpose: Old.\nentries: []\n");
   });
 
   test("describes a directory through its own record and points the parent at it", async () => {

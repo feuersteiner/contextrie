@@ -30,7 +30,16 @@ export interface GitDiagnostic {
   message: string;
 }
 
-export type MaintainDiagnostic = LoadDiagnostic | GitDiagnostic;
+/** A path that could not be inspected or read; Maintain leaves it out of the check that needed it and goes on. */
+export interface PathDiagnostic {
+  kind: "inaccessible";
+  path: ReferencePath;
+  /** Key of the record that names, or should name, the path. */
+  record: DirectoryPath;
+  message: string;
+}
+
+export type MaintainDiagnostic = LoadDiagnostic | GitDiagnostic | PathDiagnostic;
 
 export interface MaintainOptions {
   /** Base ref for moves and edits, compared against the working tree. Defaults to `HEAD`. */
