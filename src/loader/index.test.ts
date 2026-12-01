@@ -200,7 +200,7 @@ describe("Loader.load", () => {
         kind: "invalid-setting",
         record: "/",
         path: "/.contextrie",
-        message: "mirror[1] must be a filename-to-boolean mapping, found string; ignoring it",
+        message: 'mirror[1] must be a filename-to-boolean mapping, found "README.md"; ignoring it',
       },
       {
         kind: "invalid-setting",
@@ -212,9 +212,49 @@ describe("Loader.load", () => {
         kind: "invalid-setting",
         record: "/",
         path: "/.contextrie",
-        message: "ignore[0] must be a glob string, found number; ignoring it",
+        message: 'ignore[0] must be a glob string; "!" negation is unsupported, found number; ignoring it',
       },
     ]);
+  });
+
+  test("reports negated ignore patterns instead of applying them", async () => {
+    const root = await fixture({
+      ".contextrie": 'purpose: Root.\nentries: []\nignore:\n  - "docs/**"\n  - "!docs/keep/**"\n  - "!keep"\n',
+      "docs/keep/a.md": "",
+      "keep/b.md": "",
+    });
+
+    const result = await new Loader(root).load();
+
+    expect(result.settings.ignore).toEqual(["docs/**"]);
+    expect(result.directories).toEqual(["/", "/keep/"]);
+    expect(result.files).toEqual(["/keep/b.md"]);
+    expect(result.diagnostics.map(({ kind, message }) => ({ kind, message }))).toEqual([
+      {
+        kind: "invalid-setting",
+        message: 'ignore[1] must be a glob string; "!" negation is unsupported, found "!docs/keep/**"; ignoring it',
+      },
+      {
+        kind: "invalid-setting",
+        message: 'ignore[2] must be a glob string; "!" negation is unsupported, found "!keep"; ignoring it',
+      },
+    ]);
+  });
+
+  test("reads a record that starts with a byte order mark", async () => {
+    const root = await fixture({
+      ".contextrie": "﻿ignore:\n  - dist\nmirror:\n  - AGENTS.md: true\npurpose: Root.\nentries: []\n",
+      "dist/a.js": "",
+      "src/.contextrie": "﻿purpose: Source.\nentries: []\n",
+    });
+
+    const result = await new Loader(root).load();
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.settings).toEqual({ mirror: [{ "AGENTS.md": true }], ignore: ["dist"] });
+    expect(result.files).toEqual([]);
+    expect(Object.keys(result.records.get("/") ?? {})).toEqual(["ignore", "mirror", "purpose", "entries"]);
+    expect(result.records.get("/src/")).toEqual({ purpose: "Source.", entries: [] });
   });
 
   test("reports root settings that are not sequences", async () => {
@@ -229,7 +269,7 @@ describe("Loader.load", () => {
     expect(result.files).toEqual(["/dist/a.js"]);
     expect(result.diagnostics.map(({ kind, path, message }) => ({ kind, path, message }))).toEqual([
       { kind: "invalid-setting", path: "/.contextrie", message: "mirror must be a sequence, found null; ignoring it" },
-      { kind: "invalid-setting", path: "/.contextrie", message: "ignore must be a sequence, found string; ignoring it" },
+      { kind: "invalid-setting", path: "/.contextrie", message: 'ignore must be a sequence, found "dist"; ignoring it' },
     ]);
   });
 

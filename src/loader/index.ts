@@ -15,6 +15,9 @@ const isRecordMapping = (value: unknown): value is DirectoryRecord => isMapping(
 
 const isString = (value: unknown): value is string => typeof value === "string";
 
+/** Bun.Glob has no negation for a list of patterns, so `!` patterns are reported instead of half-applied. */
+const isIgnorePattern = (value: unknown): value is string => isString(value) && !value.startsWith("!");
+
 const isMirrorSetting = (value: unknown): value is MirrorSetting =>
   isMapping(value) && Object.values(value).every((enabled) => typeof enabled === "boolean");
 
@@ -64,8 +67,11 @@ const entryItem = (record: DirectoryPath, key: string, value: unknown): EntryIte
 
 /**
  * Iterate a record's entries as normalized items, in entry order.
- * A key ending in `/` is a directory; its metadata lives in its own record at `item.path`.
- * Values that do not fit the record format are skipped; Validate reports them.
+ * A key ending in `/` is a directory; its own metadata lives in its record at `item.path`.
+ * Normalization is lenient and Validate reports the format violations it lets through:
+ * a bare string without `/` becomes a file with no description, every key of a multi-key mapping becomes an item,
+ * and a directory key keeps metadata written in the parent. Entries that are neither strings nor mappings,
+ * non-string descriptions and terms, and references without a repository-rooted string `path` are dropped.
  */
 export const entryItems = (path: DirectoryPath, record: DirectoryRecord): EntryItem[] => {
   const entries: unknown = record.entries;
@@ -88,14 +94,15 @@ const settingList = <T>(
   const report = (message: string) =>
     diagnostics.push({ kind: "invalid-setting", record: "/", path: `/${RECORD_FILE}`, message });
   if (value === undefined) return [];
+  const found = (item: unknown) => (isString(item) ? JSON.stringify(item) : typeName(item));
   if (!Array.isArray(value)) {
-    report(`${name} must be a sequence, found ${typeName(value)}; ignoring it`);
+    report(`${name} must be a sequence, found ${found(value)}; ignoring it`);
     return [];
   }
   const kept: T[] = [];
   value.forEach((item: unknown, index) => {
     if (keep(item)) kept.push(item);
-    else report(`${name}[${index}] must be ${expected}, found ${typeName(item)}; ignoring it`);
+    else report(`${name}[${index}] must be ${expected}, found ${found(item)}; ignoring it`);
   });
   return kept;
 };
@@ -140,7 +147,7 @@ export class Loader {
         const { mirror, ignore: patterns } = record as RootRecord;
         result.settings = {
           mirror: settingList("mirror", mirror, isMirrorSetting, "a filename-to-boolean mapping", result.diagnostics),
-          ignore: settingList("ignore", patterns, isString, "a glob string", result.diagnostics),
+          ignore: settingList("ignore", patterns, isIgnorePattern, 'a glob string; "!" negation is unsupported', result.diagnostics),
         };
         ignoreGlobs = result.settings.ignore.map((pattern) => new Glob(pattern.startsWith("/") ? pattern.slice(1) : pattern));
       }
@@ -174,7 +181,8 @@ export class Loader {
     }
     let data: unknown;
     try {
-      data = YAML.parse(text);
+      // YAML allows a byte order mark at the start of the stream; Bun's parser would keep it in the first key.
+      data = YAML.parse(text.startsWith("﻿") ? text.slice(1) : text);
     } catch (error) {
       report("syntax", messageOf(error));
       return undefined;
