@@ -34,7 +34,7 @@ describe("contextrie mirror", () => {
     for (const flag of ["--help", "-h"]) {
       const io = capture();
       expect(await run([flag], io)).toBe(0);
-      expect(io.out.join("")).toStartWith("Usage: contextrie mirror [--check] [root]");
+      expect(io.out.join("")).toStartWith("Usage: contextrie mirror [--check] [--] [root]");
       expect(io.err).toEqual([]);
     }
   });
@@ -47,6 +47,35 @@ describe("contextrie mirror", () => {
     const extra = capture();
     expect(await run(["a", "b"], extra)).toBe(2);
     expect(extra.err.join("")).toStartWith("contextrie mirror: expected at most one root, got 2");
+
+    const split = capture();
+    expect(await run(["a", "--", "b"], split)).toBe(2);
+    expect(split.err.join("")).toStartWith("contextrie mirror: expected at most one root, got 2");
+  });
+
+  test("arguments after -- are roots, like validate", async () => {
+    const root = await fixture();
+    const io = capture();
+    expect(await run(["--check", "--", root], io)).toBe(1);
+    expect(io.out.at(-1)).toBe("2 stale, 0 current.\n");
+
+    // A root that starts with "-" works after --.
+    const parent = await mkdtemp(join(tmpdir(), "contextrie-cli-mirror-"));
+    roots.push(parent);
+    await mkdir(join(parent, "-repo"));
+    await writeFile(join(parent, "-repo", ".contextrie"), "purpose: Root.\nentries: []\nmirror:\n  - AGENTS.md: true\n");
+    await writeFile(join(parent, "-repo", "AGENTS.md"), "# Agents\n");
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "index.ts"), "mirror", "--", "-repo"], {
+      cwd: parent,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect({ stdout, stderr, code }).toEqual({
+      stdout: "appended a section to /AGENTS.md from /.contextrie\n1 updated, 0 current.\n",
+      stderr: "",
+      code: 0,
+    });
   });
 
   test("--check reports stale and missing sections, exits 1 and writes nothing", async () => {
