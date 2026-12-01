@@ -138,7 +138,7 @@ describe("contextrie find", () => {
 
     expect(code).toBe(1);
     expect(stdout).toStartWith("/a.md (score 1)\n");
-    expect(stderr).toBe("contextrie find: /.contextrie: invalid-setting: ignore must be a sequence, found string; ignoring it\n");
+    expect(stderr).toBe("contextrie find: /.contextrie: invalid-setting: ignore must be a sequence, found \"dist\"; ignoring it\n");
   });
 
   test("keeps multi-line record text and passages on one line in text output and unchanged in JSON", async () => {
