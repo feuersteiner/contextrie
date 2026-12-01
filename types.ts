@@ -10,3 +10,11 @@ export type {
   MirrorSetting,
   RootRecord,
 } from "./src/types.ts";
+export type {
+  DirectoryPath,
+  RootSettings,
+  LoadDiagnosticKind,
+  LoadDiagnostic,
+  LoadResult,
+  EntryItem,
+} from "./src/loader/types.ts";
