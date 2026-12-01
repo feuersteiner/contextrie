@@ -50,7 +50,7 @@ entries:
   - catalog/
 ```
 
-Shared TypeScript types now represent this YAML format in `src/types.ts`, with type-only public exports through `types.ts`: `ReferencePath`, `Reference`, `FileMetadata`, `DirectoryPointer`, `FileEntry`, `Entry`, `Entries`, `DirectoryRecord`, `MirrorSetting`, and `RootRecord`. `RootRecord` adds optional mirror filename-to-boolean mappings and ignore pattern strings to `DirectoryRecord`.
+Shared TypeScript types now represent this YAML format in `src/types.ts`, with type-only public exports through `types.ts`: `ReferencePath`, `Reference`, `FileMetadata`, `DirectoryPointer`, `FileEntry`, `Entry`, `Entries`, `DirectoryRecord`, `MirrorSetting`, and `RootRecord`. `RootRecord` adds optional mirror filename-to-boolean mappings and ignore pattern strings to `DirectoryRecord`, and the proposed `sources` mapping described in [Place](#place--awaiting-review).
 
 These types describe disk data, not normalized runtime records. Path and pointer types check only the leading `/` and trailing `/`, respectively. Mapping types cannot enforce a single key, immediate valid child names, or uniqueness. Validate will enforce those rules, reference targets, and root-only settings; validation remains unimplemented.
 
@@ -122,13 +122,44 @@ Other features reuse `grep(root, files, pattern)` from `src/search/index.ts`, wh
 
 The search types `Passage`, `FilePassages`, `SkipReason`, `SkippedFile`, `FileError`, `GrepResult`, `MatchSource`, `Reason`, `Candidate`, `FindOptions`, and `FindResult` are type-only exports from `types.ts`.
 
+### Place — awaiting review
+
+`new Contextrie(root).place(text, options?)` suggests where incoming text belongs, and `confirmPlacement(source, destination)` remembers a confirmed destination for a recurring source. Placement reuses [Find](#find--awaiting-review), is deterministic, and calls no model; agents choose among the suggestions.
+
+Suggestions:
+
+- The text is reduced to its searchable words: distinct, lowercased runs of letters and digits at least three characters long, without a short list of common English function words such as `the`, `and` and `with`. Find matches words as substrings, so those would match most record text. Text without searchable words is not searched.
+- The words go to find as one query, and only its record-text reasons count. A directory is suggested when its record's purpose or terms, or its entry in the parent record, matched. A file is suggested, with its parent as the `directory`, when its entry's description or terms matched: the text relates to that file, so it can be added there or placed beside it. Reference targets and content matches are not suggested, because they show where a topic is cited or mentioned rather than described.
+- `score` gives one point per distinct word matched by each of purpose, description and term. Suggestions are sorted by score, highest first, then by path (the file, else the directory) in UTF-16 code unit order, so the same text on the same tree always gives the same list.
+- Each suggestion has `directory`, an optional `file`, `remembered`, `score` and `reasons`: find's purpose, description and term reasons, plus `{ source: "remembered", id }` for a remembered destination.
+- At most 5 suggestions are returned (`limit`, a non-negative integer), and `total` counts them before the limit. An empty source or an invalid limit throws a `RangeError`.
+- The result echoes the `source` and the `words`, passes through find's unreadable-file `errors` and load `diagnostics`, and lists `problems` with the remembered destination.
+
+Remembered destinations — **proposed, awaiting the user's decision**. The record format has no field for them, so placement proposes one root-only setting, `sources`, mapping a source id to a repository-rooted destination:
+
+```yaml
+sources:
+  news@example.com: /docs/news/
+  "slack: #support": /docs/support/refunds.md
+```
+
+- A source id is any non-empty string the caller chooses, such as an address, a channel or a feed URL. A destination is a crawled directory, stored with its trailing `/`, or a crawled file. Only the root record's `sources` is read.
+- `place(text, { source })` lists the source's remembered destination first, marked `remembered: true`, whatever its score. When the destination also matched, its reasons and score are merged into that suggestion instead of listing it twice; otherwise its score is 0. It is suggested even for text without searchable words.
+- A remembered destination that cannot be used is left out and reported in `problems` with the path `/.contextrie`: `sources` is not a mapping, or the destination is not a string, not repository-rooted, missing or ignored.
+- `confirmPlacement(source, destination)` checks the destination against the crawl. It must start with `/` and name a crawled directory or file, so missing and ignored paths, `.contextrie` records and paths outside the root throw a `RangeError`. A directory may be given without its trailing slash. It returns `{ source, destination, changed, diagnostics }`.
+- Confirming rewrites only the root record's top-level `sources:` block, with one `id: destination` line per source sorted by id, or appends the block when there is none. Every other byte is kept, including comments, blank lines, CRLF line endings and a byte order mark; comments inside the block are not. Ids and paths that YAML would read differently, such as `yes`, `2024` or text containing `: `, are written as double-quoted JSON strings. Confirming a pair that is already stored writes nothing and returns `changed: false`.
+- Before writing, the edited text is parsed again: if anything other than `sources` would change, or the block cannot be located (a quoted key or a flow mapping), confirming throws and writes nothing. It also throws when the root record is missing or does not load, or when `sources` does not map ids to strings. Load problems elsewhere are returned as `diagnostics` and do not stop the confirmation.
+- Open questions: the setting's name and shape (a mapping here; a sequence of single-key mappings would match `mirror`), and whether a file may be remembered or only a directory. Validate does not check `sources` yet; like `mirror` and `ignore`, it should accept the setting only in the root record and check its destinations.
+
+The placement types `PlaceOptions`, `PlaceReason`, `Suggestion`, `PlaceProblem`, `PlaceResult`, and `ConfirmResult` are type-only exports from `types.ts`.
+
 ### Command line — awaiting review
 
 ```bash
 bun cli/index.ts --help
 ```
 
-The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. Registered commands: `find`. `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
+The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. Registered commands: `find` and `place`. `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
 
 #### `contextrie find`
 
@@ -156,9 +187,51 @@ $ contextrie find refund
 
 Exit status: 0 when candidates are found and every record and file was read. 1 when there are no candidates, or when a record or file could not be read; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
 
+#### `contextrie place`
+
+```bash
+bun cli/index.ts place "A customer wants a refund after 60 days."
+bun cli/index.ts place --file incoming.txt --source support@example.com
+bun cli/index.ts place --confirm /docs/support/templates/ --source support@example.com
+```
+
+`contextrie place <text> [--source <id>] [--json]` runs [Place](#place--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one text, and `--` ends the options so that text can start with `-`. `--file <path>`, relative to the current directory, reads the text from a file instead. Text output lists each suggestion as `<file or directory> (score N)`, or `(remembered, score N)`, followed by its indented reasons, with a blank line between suggestions. A final `Showing 5 of N suggestions.` line appears when the limit cut the list. With no suggestions, it prints `No destination to suggest.`. `--json` prints the whole `PlaceResult` as JSON indented by two spaces. Problems with the remembered destination, load diagnostics and unreadable files are reported on stderr as `contextrie place: <path>: …`.
+
+`contextrie place --confirm <destination> --source <id> [--json]` remembers the destination and prints `Remembered <destination> for source "<id>" in /.contextrie.`, or `<destination> is already remembered for source "<id>".` when nothing changed. `--json` prints the `ConfirmResult`. Load problems elsewhere are reported on stderr.
+
+For the find example above, with an existing `docs/support/templates/` directory described in its parent record as `templates/: Reusable customer replies.`:
+
+```text
+$ contextrie place "A customer wants a refund after 60 days."
+/docs/support/refunds.md (score 2)
+  description: Explains when a customer can request a refund.
+
+/docs/support/ (score 1)
+  purpose: Explains company policies to customers.
+
+/docs/support/templates/ (score 1)
+  description: Reusable customer replies.
+
+$ contextrie place --confirm /docs/support/templates --source support@example.com
+Remembered /docs/support/templates/ for source "support@example.com" in /.contextrie.
+
+$ contextrie place "A customer wants a refund after 60 days." --source support@example.com
+/docs/support/templates/ (remembered, score 1)
+  remembered for source "support@example.com"
+  description: Reusable customer replies.
+
+/docs/support/refunds.md (score 2)
+  description: Explains when a customer can request a refund.
+
+/docs/support/ (score 1)
+  purpose: Explains company policies to customers.
+```
+
+Exit status: 0 when a destination is suggested and every record, file and remembered destination could be used, or when a confirmation succeeds, even with load problems elsewhere. 1 when nothing is suggested, a record or file could not be read, the remembered destination cannot be used, the `--file` cannot be read, or the confirmation fails: an invalid destination, a root record that is missing or does not load, or an edit that cannot be made safely. Suggestions are still printed. 2 for a usage error: no text arguments, or only blank ones, without `--file`; text together with `--file`; `--confirm` without `--source` or with text; an option without its value; an empty `--source`; or an unknown option. An empty `--file` is not a usage error: it has no searchable words.
+
 ## Status
 
-Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. Find is implemented, with the `contextrie find` command. Validate, mirror, maintain, place and assess are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
+Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. Find is implemented, with the `contextrie find` command. Place is implemented, with the `contextrie place` command; the root `sources` setting it uses to remember destinations is proposed and awaits the user's decision. Validate, mirror, maintain and assess are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
 
 ## Development
 
