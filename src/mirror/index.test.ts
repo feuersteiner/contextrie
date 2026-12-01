@@ -341,6 +341,52 @@ describe("placeSection", () => {
     expect(placeSection(closed, SECTION)).toEqual({ text: `${closed}\n${SECTION}`, found: false });
   });
 
+  test("counts a tab as indentation up to the next multiple of four columns", () => {
+    // Tab-indented content reaches column 4, past a list fence opened at column 2.
+    const tabbed = "- x\n  ```\n\tcode\n  ```\n";
+    expect(placeSection(tabbed, SECTION)).toEqual({ text: `${tabbed}\n${SECTION}`, found: false });
+    // A tab-indented line after a blank line is code, and spaces then a tab reach column 4 too, so `---` below is a thematic break.
+    for (const code of ["\tfoo", "  \t# x"]) {
+      expect(placeSection(`## Contextrie\n\nold\n\n${code}\n---\n\n## Next\nkept\n`, SECTION).text).toBe(`${SECTION}\n## Next\nkept\n`);
+    }
+    // A line holding only a tab is blank, so the underline after it has no paragraph to make a heading of.
+    expect(placeSection("## Contextrie\n\nold\n\nstill old\n\t\n--------\n\n## Next\nkept\n", SECTION).text).toBe(
+      `${SECTION}\n## Next\nkept\n`,
+    );
+  });
+
+  test("a closing fence may be followed only by spaces and tabs", () => {
+    // A trailing no-break space keeps the fence open, so the heading below is still code.
+    const nbsp = "```\n```\u00a0\n## Contextrie\n```\n";
+    expect(placeSection(nbsp, SECTION)).toEqual({ text: `${nbsp}\n${SECTION}`, found: false });
+  });
+
+  test("uses a lone carriage return as the line ending when the file does", () => {
+    const once = placeSection("# T\rpara\r", SECTION).text;
+    expect(once).toBe("# T\rpara\r\r## Contextrie\r\rGenerated.\r");
+    const twice = placeSection(once, SECTION).text;
+    expect(twice).toBe(once);
+    expect(placeSection(twice, SECTION).text).toBe(once);
+  });
+
+  test("refuses a heading inside a code fence that opens on a list item's marker line", () => {
+    const sample = "# T\n\n- ```md\n  ## Contextrie\n  ```\n  then run:\n  ```bash\n  contextrie mirror\n  ```\n\n## Usage\nkeep\n";
+    expect(() => placeSection(sample, SECTION)).toThrow(
+      "line 4: this line sits in the code fence that opens on the list item marker on line 3",
+    );
+    for (const text of [
+      "1. ~~~\n   ## Contextrie\n   ~~~\n",
+      "## Contextrie\n\nold\n\n- ```md\n  ## Usage\n  ```\n\n## Next\nkept\n",
+      "## Contextrie\n\nold\n\n- ```\n  text\n  ---\n  ```\n",
+    ]) {
+      expect(() => placeSection(text, SECTION)).toThrow("sits in the code fence that opens on the list item marker");
+    }
+    // Other content is fine, and the fence closes at its closing line or when a less indented line ends the item.
+    for (const before of ["- ```md\n  # code\n  ```\n\n", "- ```\n  code\n\n"]) {
+      expect(placeSection(`${before}## Contextrie\nold\n`, SECTION)).toEqual({ text: `${before}${SECTION}`, found: true });
+    }
+  });
+
   test("refuses to place a section when the file ends inside an unclosed fence", () => {
     expect(() => placeSection("```\n## Contextrie\n", SECTION)).toThrow("unclosed code fence");
     expect(() => placeSection("## Contextrie\n\n```\n## Next\n", SECTION)).toThrow("unclosed code fence");

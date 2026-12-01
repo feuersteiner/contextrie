@@ -85,6 +85,8 @@ const MARKED_HTML: [start: RegExp, end: RegExp][] = [
 ];
 /** A list item or block quote line. */
 const CONTAINER_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)|>)/;
+/** A list item whose first line opens a code fence right after its marker. */
+const LIST_FENCE = /^( {0,3})([-+*]|\d{1,9}[.)])[ \t]+(`{3,}|~{3,})(.*)$/s;
 const INDENTED = /^(?: {4}| {0,3}\t)/;
 
 /** The column of a line's first character other than a space or tab; a tab advances to the next multiple of four. */
@@ -107,8 +109,11 @@ const indentation = (line: string): number => {
 const findSections = (text: string): { start: number; end: number }[] => {
   const sections: { start: number; end: number }[] = [];
   let open: number | undefined;
-  /** A fenced code block, or an HTML block that ends at a marker: its opening line, indentation, and whether HTML preceded it. */
-  let block: { fence?: string; end?: RegExp; line: number; indent: number; afterHtml: boolean } | undefined;
+  /**
+   * A fenced code block, or an HTML block that ends at a marker: its opening line, indentation, whether HTML preceded it,
+   * and whether it opened on a list item's marker line, so that a less indented line ends the item and the block.
+   */
+  let block: { fence?: string; end?: RegExp; line: number; indent: number; afterHtml: boolean; item?: boolean } | undefined;
   /** Inside lines that follow an HTML line before the next blank line, where CommonMark may continue an HTML block. */
   let html = false;
   /**
@@ -129,8 +134,20 @@ const findSections = (text: string): { start: number; end: number }[] => {
     number += 1;
     const refuse = (reason: string) => new Error(`line ${number}: ${reason}`);
     const blank = BLANK.test(line);
+    const atx = ATX_HEADING.exec(line);
+    const level = (atx?.[1] ?? "").length;
+    // The optional closing sequence of `#` characters is not part of the heading text.
+    const isStart = level === 2 && (atx?.[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "") === "Contextrie";
 
+    // A less indented line ends a list item, and the fence that opened on its marker line.
+    if (block?.item && !blank && indentation(line) < block.indent) block = undefined;
     if (block) {
+      // Whether the marker line opened a list item, and so a fence, can depend on context, so its content must not matter.
+      if (block.item && (isStart || (open !== undefined && (level === 1 || level === 2 || SETEXT_UNDERLINE.test(line))))) {
+        throw refuse(
+          `this line sits in the code fence that opens on the list item marker on line ${block.line}, and may or may not be a heading; move the fence below the marker line`,
+        );
+      }
       // An indented block may sit in a list item, which a less indented line ends; at the top level it continues.
       if (!blank && indentation(line) < block.indent) {
         throw refuse(
@@ -163,19 +180,23 @@ const findSections = (text: string): { start: number; end: number }[] => {
       run = undefined;
       continue;
     }
+    const [, listIndent = "", listMarker = "", listFence = "", listInfo = ""] = LIST_FENCE.exec(line) ?? [];
+    if (listFence && !(listFence.startsWith("`") && listInfo.includes("`"))) {
+      // Item content starts at least one column after the marker.
+      block = { fence: listFence, line: number, indent: indentation(listIndent) + listMarker.length + 1, afterHtml: html, item: true };
+      run = undefined;
+      continue;
+    }
     const marked = MARKED_HTML.find(([opening]) => opening.test(line));
     if (marked) {
       if (!marked[1].test(line)) block = { end: marked[1], line: number, indent: indentation(line), afterHtml: html };
       run = undefined;
       continue;
     }
-    const atx = ATX_HEADING.exec(line);
     if (atx) {
-      if ((atx[1] ?? "").length <= 2) {
+      if (level <= 2) {
         // After an HTML line this may be HTML rather than a heading; ending the section here anyway only keeps more text.
         close(start);
-        // The optional closing sequence of `#` characters is not part of the heading text.
-        const isStart = atx[1] === "##" && (atx[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "") === "Contextrie";
         if (isStart && html) throw refuse('"## Contextrie" follows HTML without a blank line, so it may be part of the HTML; add a blank line before it');
         if (isStart) open = start;
       }
@@ -221,11 +242,14 @@ export const placeSection = (text: string, section: string): { text: string; fou
   const body = text.slice(bom.length);
   const sections = findSections(body);
   if (sections.length > 1) throw new Error(`found ${sections.length} "${HEADING}" sections; keep only one`);
-  const eol = /^[^\n]*\r\n/.test(body) ? "\r\n" : "\n";
+  // The file's first line ending: LF, CRLF or a lone CR.
+  const eol = /\r\n|\r|\n/.exec(body)?.[0] ?? "\n";
   const generated = section.replaceAll("\n", eol);
   const [bounds] = sections;
   if (!bounds) {
-    const gap = body === "" || /(?:\r?\n){2}$/.test(body) ? "" : /\r?\n$/.test(body) ? eol : eol + eol;
+    const ending = /(?:\r\n|\r|\n)$/;
+    // Add line endings until the text ends in a blank line.
+    const gap = body === "" ? "" : !ending.test(body) ? eol + eol : ending.test(body.replace(ending, "")) ? "" : eol;
     return { text: `${bom}${body}${gap}${generated}`, found: false };
   }
   // Keep a blank line before the heading that ends the section.
