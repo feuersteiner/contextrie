@@ -8,16 +8,17 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `types.ts`: public type-only exports from `src/types.ts` and feature `types.ts` modules.
 - `src/types.ts`: dependency-free shared record types.
 - `src/index.ts`: the `Contextrie` main class; it takes a repository root and delegates to feature command classes.
-- `src/catalog/`: ingestion and placement, descriptions and record maintenance, and change assessment.
+- `src/catalog/`: ingestion and placement, descriptions and record maintenance, and change assessment. Maintenance is implemented by the `Maintainer` command; placement and assessment are not.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
 - `src/mirror/`: refresh generated sections while preserving handwritten text.
 - `src/validate/`: check schema, duplicates, missing targets, and cycles.
 - `src/loader/`: crawl the repository, parse `.contextrie` records and root settings, report load diagnostics, and normalize entries.
 - `cli/index.ts`: the `contextrie <command> [args]` dispatcher and its command registry.
 - `cli/types.ts`: CLI command and IO types.
+- `cli/maintain.ts`: the `contextrie maintain` command, which flags findings or, with `describe`, writes an agent-supplied description.
 - `**/*.test.ts`: `bun test` files, colocated with the module they cover.
 
-Feature directories other than `src/loader/` still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
+Apart from `src/loader/` and the maintenance part of `src/catalog/`, feature directories still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
 
 Add a CLI command as `cli/<command>.ts` exporting `run(args, io)`, which returns the exit code, and register it with one line in the `commands` object in `cli/index.ts`. Exit 0 on success, 1 on failure and 2 on a usage error.
 

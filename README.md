@@ -90,11 +90,61 @@ The loader types `DirectoryPath`, `RootSettings`, `LoadDiagnosticKind`, `LoadDia
 bun cli/index.ts --help
 ```
 
-The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. No commands are registered yet. `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
+The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. Registered commands: `maintain` (see [Maintain](#maintain--awaiting-review)). `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
+
+### Maintain — awaiting review
+
+`new Contextrie(root).maintain(options)` flags missing or stale descriptions after additions, edits, moves and deletions. It returns `{ findings, diagnostics, base? }`. Maintain is deterministic and never writes a description on its own: agents supply repairs through `describe`.
+
+Each finding has a `kind`, the `path` concerned, the `record` key to edit or create (the directory holding the `.contextrie`), and a short `message`. `moved` findings add `from`. The kinds are:
+
+- `missing-record`: a crawled directory has no `.contextrie`, including the root and empty directories. A directory whose record failed to load is reported through its load diagnostic instead.
+- `added`: an immediate child is on disk, but no entry in its directory's record names it. A directory child matches a `name/` entry and a file matches a `name` entry.
+- `deleted`: an entry names a child that is not on disk, or a name that is not a plain child name. An entry whose child exists but is excluded by `ignore` is skipped.
+- `moved`: a deletion and an addition paired into one finding. Git's rename detection (`git diff -M`) pairs first. Identical content pairs next: the deleted path's blob at the base equals the added file's `git hash-object`. A content pair needs exactly one deletion and one addition sharing the blob, so duplicated content such as empty files stays unpaired. A directory pairs through its `.contextrie`. `path` is the new path, `record` the destination record, and `from` the old path.
+- `edited`: git reports a described file as modified, while its entry is unchanged in the same range. The entry is unchanged when it equals, as normalized by `entryItems`, the same entry in the record at the base. Reformatting an entry therefore does not count as a change, and an entry or record that did not exist at the base counts as changed.
+
+Git comparison:
+
+- Moves and edits compare the working tree against a base commit: `since` (CLI `--since <ref>`), default `HEAD`. Staged and unstaged changes to tracked files count. Untracked files take part only through content pairing.
+- Git runs through `Bun.spawn` with argument arrays, in the root, and never takes optional locks. The root may be a subdirectory of the repository; changes outside it are not considered.
+- When git cannot run, the root is outside a work tree, or the base names no commit, a `git` diagnostic says that moves and edits were not checked. Additions and deletions are still reported, unpaired. `git: false` (CLI `--no-git`) skips the git-based kinds without a diagnostic.
+- A record that does not parse at the base gives a `git` diagnostic, and edits under it are not checked. A git failure after the base resolves throws.
+
+Results:
+
+- Findings are sorted by path in UTF-16 code unit order, then by kind: `missing-record`, `added`, `deleted`, `moved`, `edited`.
+- `diagnostics` lists the load diagnostics, then the git diagnostics. Any diagnostic means the check is incomplete.
+- `base` is the full commit id that was compared. It is present only when the git-based kinds ran.
+- Paths excluded by `ignore` are skipped through the loader's `directories` and `files` listings.
+
+Repairs come from agents. `new Contextrie(root).describe(path, description, terms?)` writes an agent-supplied description and returns `{ written }`, the record files created or changed:
+
+- For a file (`/src/index.ts`), the entry in the containing record is updated, or appended at the end of `entries`. The containing record must exist, so describe a new directory first. Other entry fields, such as `references`, are kept. An entry with only a description is written as `- name: description`. Otherwise it is written as a mapping with `description`, then `terms`, then the other fields.
+- For a directory (`/src/` or `/src`), the description becomes its own record's `purpose` and the terms its record-level `terms`. A missing record is created with `entries: []`. When the parent has a record without a pointer to the directory, `name/` is appended to it.
+- `terms` replaces existing terms, an empty list removes them, and omitting it keeps them.
+- The path must be crawled: on disk and not ignored. Records that failed to load are refused. Repeating a call with the same text writes nothing.
+- No repair removes entries. Agents delete stale entries, including the old half of a move, by editing the record.
+
+Edits are targeted text splices, not re-serialization (`Bun.YAML.stringify` drops comments and reformats the file):
+
+- Every line outside the replaced or appended entry, or the replaced `purpose` or `terms` key, survives byte-for-byte. This includes comments, blank lines, and LF or CRLF line endings. Comments inside a replaced entry or key are dropped.
+- New entries follow the indentation of the existing items, defaulting to two spaces. Terms are written in flow style (`[a, b]`), and values that would not read back unchanged are written as double-quoted strings.
+- The edited text is parsed again and must equal the intended record, or nothing is written. Layouts that cannot be edited safely are refused with an error naming the record. These include flow-style `entries` with items, quoted or duplicated keys, duplicate entries, and one entry mapping shared by several names.
+- Mirror sections are not refreshed after a write yet. Mirror lives on a sibling branch, and connecting it to describe waits until the stack is merged.
+
+```bash
+contextrie maintain [--root <dir>] [--since <ref>] [--no-git] [--json]
+contextrie maintain describe <path> --description <text> [--terms <a,b>] [--root <dir>]
+```
+
+`contextrie maintain` prints one line per finding, as `<record file>: <kind> <path>: <message>`, followed by a summary line. Diagnostics go to stderr. It exits 0 when there are no findings or diagnostics, 1 when there are any, and 2 on a usage error. `--json` prints the result object instead. `describe` prints `Wrote <record file>` for each write and exits 1 when the path cannot be described. `--terms` splits on commas, and `--terms ""` removes terms. `--root` defaults to the current directory.
+
+The maintain types `MaintainFindingKind`, `MaintainFinding`, `GitDiagnostic`, `MaintainDiagnostic`, `MaintainOptions`, `MaintainResult`, and `DescribeResult` are type-only exports from `types.ts`.
 
 ## Status
 
-Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. Validate, mirror, maintain, find, place and assess are not implemented, and the CLI dispatcher has no commands yet. The five module directories are agreed: catalog, search, mirror, validate, and loader.
+Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. Maintain flags missing and stale descriptions and writes agent-supplied ones, and the CLI has the `maintain` command. Validate, mirror, find, place and assess are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
 
 ## Development
 

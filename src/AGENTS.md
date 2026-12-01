@@ -5,12 +5,16 @@
 - `src/types.ts`: dependency-free shared types for the documented record format.
 - `src/index.ts`: the `Contextrie` main class; not a barrel.
 - `src/catalog/`: incoming placement, descriptions and record maintenance, and assessing change impacts.
+  - `maintain.ts`: the `Maintainer` command flags missing records, additions, deletions, moves and edits, and writes agent-supplied descriptions with `describe`.
+  - `describe.ts`: targeted text edits of record entries, `purpose` and `terms` that keep every other line and verify the result by parsing it again.
+  - `git.ts`: git plumbing for maintenance, run through `Bun.spawn` argument arrays: base resolution, rename-detecting diffs, blob hashes and file contents at a base.
+  - `index.ts` still exports the empty `Catalog` placeholder for placement and assessment beside `Maintainer`.
 - `src/search/`: smart-grep evidence through descriptions, terms, content, and recorded dependencies.
 - `src/mirror/`: refresh generated `## Contextrie` sections while preserving handwritten text.
 - `src/validate/`: check record shape, duplicates, missing targets, and cycles.
 - `src/loader/`: the `Loader` command crawls from the repository root, parses `.contextrie` records with `Bun.YAML`, reads root settings, applies `ignore`, and reports diagnostics; it also exports the `entryItems` and `resolveRepoPath` helpers.
 
-Each feature directory has an `index.ts` entry exporting its command class and owns its types in `types.ts`. Only the loader is implemented; the other command classes and type modules are empty placeholders.
+Each feature directory has an `index.ts` entry exporting its command class and owns its types in `types.ts`. The loader and the catalog's `Maintainer` are implemented; the other command classes and type modules are empty placeholders.
 `Contextrie` takes the repository root and holds one command instance per feature: construct it as a readonly field in the constructor, passing the root or the `Loader`, and expose each operation through a thin delegating method. Features that crawl use `LoadResult.directories` and `LoadResult.files` so they respect `ignore`.
 Dependencies and references are catalog data, not a separate feature. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore`, and mirror writing remains unimplemented.
 Import another feature's runtime exports through its `index.ts` and its types through its `types.ts`, using explicit `.ts` extensions and `import type` for types.
