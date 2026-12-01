@@ -103,10 +103,21 @@ Targets:
 
 Section bounds and preservation:
 
-- The section starts at a level-2 ATX heading whose text is exactly `Contextrie` (`## Contextrie`, optionally with a closing `##`). It runs to the next ATX heading of level 1 or 2, or to the end of the file. As in CommonMark, a heading may be indented up to three spaces, and lines inside backtick or tilde fenced code blocks are never headings. Setext headings and HTML blocks are not recognized.
+- The section starts at a level-2 ATX heading whose text is exactly `Contextrie` (`## Contextrie`, optionally with a closing `##`). It runs to the next heading of level 1 or 2, or to the end of the file. That heading may be an ATX heading or a setext heading (a paragraph underlined with `=` or `-`). A setext heading starts at the first line of its paragraph. A setext `Contextrie` heading never starts a section.
+- The scan follows CommonMark at the top level. A heading may be indented up to three spaces, and lines indented four spaces or more are not headings. Lines inside backtick or tilde fenced code blocks are never headings. Neither are lines inside HTML blocks that end at a marker, even across blank lines: comments (`<!--` to `-->`), `<pre>`, `<script>`, `<style>` and `<textarea>` up to their closing tag, `<?` to `?>`, `<![CDATA[` to `]]>`, and `<!X` declarations up to `>`. A `---` with no paragraph above it is a thematic break. An underline below lines that begin with a list item or block quote is a thematic break or lazy text. Neither ends the section.
 - Everything outside the section is kept byte for byte. Everything inside it, including manual edits, is replaced. A blank line separates the section from the heading after it. The section uses the file's line ending (CRLF when the first line ends in CRLF), and a UTF-8 byte order mark is kept.
 - Refreshing is idempotent: a file that already matches is not written and is reported as current.
-- A file is left untouched and reported as a failure when it has more than one `## Contextrie` section, ends inside an unclosed code fence, is not valid UTF-8, is not a regular file (symbolic links are not followed), or cannot be read or written. The other files are still refreshed.
+- Mirror refuses rather than guesses. The file is left untouched and reported as a failure, with a line number where one applies, when:
+  - it has more than one `## Contextrie` section;
+  - it ends inside an unclosed code fence or HTML block;
+  - `## Contextrie` directly follows an HTML line, so an HTML block may continue through it;
+  - inside the section, an underline follows HTML, a table row (`|`), or text followed by a list item, where the flavor or the context decides whether it makes a heading;
+  - a code fence or HTML block opened with indentation, which may belong to a list item, contains a less indented heading or underline inside the section, or a less indented `## Contextrie`;
+  - it is not valid UTF-8 or not a regular file (symbolic links are not followed);
+  - it cannot be read or written.
+
+  The other files are still refreshed.
+- Text after an HTML line, up to the next blank line, may be part of an HTML block. A level-1 or level-2 ATX heading there still ends the section. That never removes more text than CommonMark would include in the section.
 
 The section is generated only from the directory's own record. For `/docs/support/` in the issue's example:
 
@@ -125,7 +136,14 @@ Entries:
     - `/policies/refunds.md`: The refund deadline quoted here comes from this policy.
 ```
 
-The purpose comes first, then the directory's own `Terms:` and `References:`, then `Entries:` in record order with each entry's description, terms and references (`path`: `why`). Empty parts are left out, and so are values that do not fit the record format; Validate reports those. Whitespace in record text, including line breaks, collapses to single spaces, so the text stays on its line and cannot start a heading or a code fence. A directory entry shows only what the parent record says about it; the child's own record feeds the child's mirror.
+Exactly what is rendered, in this order:
+
+- `Purpose:` with the record's `purpose` when it is a non-empty string.
+- `Terms:` with the directory's own string `terms`, then `References:` with its own references. **Decision for review:** the issue lists only "purpose, then entries"; directory-level terms and references are rendered too because they belong to the same local record.
+- `Entries:` with every item that `entryItems` returns, in record order: the name as code (a directory with a trailing `/`), its description when there is one, then `Terms:` and `References:` as sub-items.
+- A reference shows its `path` as code, followed by its `why` when that is a string.
+
+Rendering follows the loader's lenient `entryItems` normalization. Some violations still render, and Validate reports them: a bare entry name without a trailing `/`, shown as a file without a description; metadata written on a directory entry in the parent record, such as `templates/: Reusable customer replies.` in the issue's example, and every key of a multi-key entry. These are left out: empty strings, non-string purposes, descriptions, terms and `why` values, references whose `path` is not a string starting with `/`, and entries that are neither strings nor mappings. Whitespace in record text, including line breaks, collapses to single spaces, so the text stays on its line and cannot start a heading, a code fence or an HTML block. The child's own record feeds the child's mirror, not the parent's.
 
 `MirrorResult` lists `changes` (each with `path`, `record` and `reason`, which is `stale` or `missing`), `current` paths, `failures` (`path`, `record` and `message`) and the load `diagnostics`. `MirrorOptions`, `MirrorChange`, `MirrorFailure` and `MirrorResult` are type-only exports from `types.ts`.
 
