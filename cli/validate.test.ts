@@ -109,7 +109,7 @@ describe("contextrie validate", () => {
     for (const args of [["--help"], ["-h"], ["somewhere", "--help"]]) {
       const io = capture();
       expect(await run(args, io)).toBe(0);
-      expect(io.out()).toStartWith("Usage: contextrie validate [root]\n");
+      expect(io.out()).toStartWith("Usage: contextrie validate [--] [root]\n");
       expect(io.err()).toBe("");
     }
   });
@@ -119,12 +119,14 @@ describe("contextrie validate", () => {
       [["--json"], 'contextrie validate: unknown option "--json"'],
       [["-x", "."], 'contextrie validate: unknown option "-x"'],
       [["a", "b"], "contextrie validate: expected at most one root, found 2"],
+      [["a", "--", "b"], "contextrie validate: expected at most one root, found 2"],
+      [["--json", "--", "a"], 'contextrie validate: unknown option "--json"'],
     ];
     for (const [args, message] of cases) {
       const io = capture();
       expect(await run(args, io)).toBe(2);
       expect(io.out()).toBe("");
-      expect(io.err()).toStartWith(`${message}\n\nUsage: contextrie validate [root]\n`);
+      expect(io.err()).toStartWith(`${message}\n\nUsage: contextrie validate [--] [root]\n`);
     }
   });
 
@@ -145,5 +147,33 @@ describe("contextrie validate", () => {
 
     expect(await exitCode(clean)).toBe(0);
     expect(await exitCode(cyclic)).toBe(1);
+  });
+
+  test("treats every argument after -- as a root, even one that starts with -", async () => {
+    const parent = await fixture({
+      "-repo/.contextrie": "purpose: Root.\nentries: []\n",
+      "--help/.contextrie": "purpose: Root.\nentries:\n  - gone.md: Missing.\n",
+    });
+    const validate = async (...args: string[]) => {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "index.ts"), "validate", ...args], {
+        cwd: parent,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { stdout, stderr, code };
+    };
+
+    expect(await validate("--", "-repo")).toEqual({ stdout: "Checked 1 record: no findings.\n", stderr: "", code: 0 });
+    expect(await validate("--", "--help")).toEqual({
+      stdout: "/.contextrie: missing-target /gone.md: entry /gone.md does not exist\nChecked 1 record: 1 finding.\n",
+      stderr: "",
+      code: 1,
+    });
+    expect((await validate("-repo")).code).toBe(2);
   });
 });

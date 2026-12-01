@@ -131,10 +131,10 @@ Cycles are fatal. Every finding fails validation, and there are no warnings. Cyc
 Validate does not flag directories without a record or children without an entry. Those are left to Maintain.
 
 ```bash
-contextrie validate [root]
+contextrie validate [--] [root]
 ```
 
-The command validates `root`, which defaults to the current directory. It prints each finding on one line as `<record file>: <kind> <path>: <message>`, then a summary such as `Checked 3 records: 2 findings, including 1 cycle.`
+The command validates `root`, which defaults to the current directory. Put `--` before a root that starts with `-`. It prints each finding on one line as `<record file>: <kind> <path>: <message>`, then a summary such as `Checked 3 records: 2 findings, including 1 cycle.`
 
 Exit codes:
 

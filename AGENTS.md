@@ -15,7 +15,7 @@ Contextrie is a repository librarian for agents: maintain descriptions of reposi
 - `src/loader/`: crawl the repository, parse `.contextrie` records and root settings, report load diagnostics, and normalize entries.
 - `cli/index.ts`: the `contextrie <command> [args]` dispatcher and its command registry.
 - `cli/types.ts`: CLI command and IO types.
-- `cli/validate.ts`: the `contextrie validate [root]` command.
+- `cli/validate.ts`: the `contextrie validate [--] [root]` command.
 - `**/*.test.ts`: `bun test` files, colocated with the module they cover.
 
 Feature directories other than `src/loader/` and `src/validate/` still contain empty command classes and type modules. Read [src/AGENTS.md](src/AGENTS.md) before changing source internals. Mirror and ignore settings belong only in the root record; the loader reads both and applies `ignore` while crawling, and mirror writing remains unimplemented.
