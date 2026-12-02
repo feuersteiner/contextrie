@@ -25,6 +25,19 @@ test("Contextrie resolves its root and loads records through the loader", async 
   expect([...result.records.keys()]).toEqual(["/", "/src/"]);
 });
 
+test("Contextrie validates records through the validator, which shares its loader", async () => {
+  root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
+  await writeFile(join(root, ".contextrie"), "purpose: Root.\nentries:\n  - gone.md: Missing.\n");
+
+  const contextrie = new Contextrie(root);
+
+  expect(contextrie.validator.loader).toBe(contextrie.loader);
+  expect(await contextrie.validate()).toEqual({
+    records: ["/"],
+    findings: [{ kind: "missing-target", record: "/", path: "/gone.md", message: "entry /gone.md does not exist" }],
+  });
+});
+
 test("Contextrie finds evidence through its search command", async () => {
   root = await mkdtemp(join(tmpdir(), "contextrie-main-"));
   await writeFile(join(root, ".contextrie"), "purpose: Root.\nentries:\n  - notes.md: Refund notes.\n");
