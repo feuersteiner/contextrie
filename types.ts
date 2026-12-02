@@ -32,3 +32,10 @@ export type {
   FindOptions,
   FindResult,
 } from "./src/search/types.ts";
+export type {
+  AssessOptions,
+  AssessReason,
+  AssessJudgment,
+  AssessPassage,
+  AssessResult,
+} from "./src/catalog/types.ts";
