@@ -19,3 +19,16 @@ export type {
   EntryItem,
 } from "./src/loader/types.ts";
 export type { ValidationFindingKind, ValidationFinding, ValidationResult } from "./src/validate/types.ts";
+export type {
+  Passage,
+  FilePassages,
+  SkipReason,
+  SkippedFile,
+  FileError,
+  GrepResult,
+  MatchSource,
+  Reason,
+  Candidate,
+  FindOptions,
+  FindResult,
+} from "./src/search/types.ts";

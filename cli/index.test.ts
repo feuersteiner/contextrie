@@ -31,6 +31,7 @@ describe("contextrie CLI", () => {
       expect(stderr).toBe("");
       expect(stdout).toContain("Usage: contextrie <command> [args]");
       for (const name of Object.keys(commands)) expect(stdout).toContain(`  ${name}  `);
+      expect(stdout).toMatch(/^  find +Find evidence for a query in records and file contents\.$/m);
     }
     const empty = capture();
     expect(await main(["--help"], empty, {})).toBe(0);

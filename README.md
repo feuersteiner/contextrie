@@ -159,17 +159,82 @@ Exit codes:
 
 A root that cannot be read produces an `unreadable` finding and exits 1.
 
+### Find — awaiting review
+
+`new Contextrie(root).find(query, options?)` loads the records and returns a `FindResult`: the `query`, its distinct lowercased `words`, the ranked `candidates`, the `total` number of candidates before the limit, and the `skipped` files, unreadable-file `errors` and load `diagnostics`. Each candidate has a repository-rooted `path` (directories end in `/`), a `score`, the `reasons` it matched and its content `passages` (`line` number and line `text`).
+
+Query semantics:
+
+- The query is split on whitespace into words; repeats are dropped, ignoring case.
+- Each word matches case-insensitively as a literal substring, with no regular expressions, stemming or phrases: `refund` matches "Refunds", and `art` also matches "start".
+- Words are lowercased only to drop repeats and to report them in `words`. Each word matches its spellings in the query as well as its lowercase form. Lowercasing can change a word: `İ` (U+0130) becomes `i` plus a combining dot. Such a word still matches identical text.
+- A path is a candidate when any word matches any source. Matching more words, or more kinds of evidence, raises the score.
+
+Sources, the `source` of each reason:
+
+- `purpose`: a record's purpose makes its directory a candidate.
+- `description`: an entry's description makes the entry's path a candidate.
+- `term`: an entry's terms match for the entry, a record's top-level terms for its directory, with one reason per matching term.
+- `reference`: references are followed from every path matched by purpose, description or term. Files cite through their entry and directories through their record's top-level `references`. Each target becomes a candidate with the citing path as `from`, the reference's `why`, and the words the citing path carries. A path carries the words of its own record matches plus every word carried by a path that cites it, so targets' own references are followed in turn. A path is followed again only when its words grow, and the words are finite, so cycles and self-references end. A path cited by several paths gets a reason from each. A reference without a trailing slash that names a directory resolves to that directory. Content matches do not start reference following.
+- `content`: every line of every crawled file is searched. The reason holds the words found across all matching lines and the number of matching `lines`.
+
+Scoring and order:
+
+- For each source, the distinct query words its reasons matched are counted once and multiplied by its weight: `purpose`, `description` and `term` 3, `reference` 2, `content` 1. The score is the sum, so written record text outranks references, which outrank raw content, and repeated lines or several matching terms do not inflate it.
+- Candidates are sorted by score, highest first, then by path in UTF-16 code unit order. Reasons are listed by source in the order above, then in the order found: records in crawl order, entries in record order, references by citing path in UTF-16 code unit order and then in record order. Nothing depends on randomness or filesystem order, so the same query on the same tree gives byte-identical results.
+
+Limits:
+
+- At most 20 candidates are returned (`limit`) and 3 passages per candidate (`passages`), the first matching lines in line order. Passages are whole lines without the line break and carry no context lines. Directories have none, nor do candidates whose content does not match. Both options must be non-negative integers.
+- An empty query or an invalid option throws a `RangeError`.
+
+Files:
+
+- Only `LoadResult.files` and `directories` are searched, so `ignore` applies. `.contextrie` records are searched as records, not as content. Entries and reference targets that are ignored or missing are neither candidates nor followed; Validate reports missing targets. A nested `.contextrie` that matches `ignore` is not loaded, so its purpose, terms, entries and references are not searched, while its directory's files still are unless they are ignored too.
+- Content is skipped and listed in `skipped`, not as an error, for symbolic links and other non-regular files (`not-regular`; links are never followed), files over 1 MiB (`too-large`), and files with a NUL byte in their first 8000 bytes (`binary`, as git does). Text is decoded as UTF-8, with invalid bytes replaced. Lines are split on `\n`, with a trailing `\r` removed.
+- Files that cannot be read are listed in `errors` with their path and message, and load diagnostics are passed through. The search still finishes, and the CLI exits 1.
+
+Other features reuse `grep(root, files, pattern)` from `src/search/index.ts`, which is not a package export. It searches the given repository-rooted files and returns `{ matches, skipped, errors }`, where `matches` holds every matching line of each file, in the order the files were given. A string pattern matches literally and case-sensitively. A `RegExp` is tested on each line, ignoring its global and sticky flags. It skips and reports the same files as find.
+
+The search types `Passage`, `FilePassages`, `SkipReason`, `SkippedFile`, `FileError`, `GrepResult`, `MatchSource`, `Reason`, `Candidate`, `FindOptions`, and `FindResult` are type-only exports from `types.ts`.
+
 ### Command line — awaiting review
 
 ```bash
 bun cli/index.ts --help
 ```
 
-The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. Registered commands: `validate` (see [Validation](#validation--awaiting-review)). `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
+The CLI runs as `contextrie <command> [args]` and is installed as the package's `contextrie` bin. Registered commands: `validate` (see [Validation](#validation--awaiting-review)) and `find` (see [Find](#find--awaiting-review)). `-h`, `--help` and `help` print usage and exit 0. Running it without a command prints usage to stderr and exits 2, and an unknown command exits 2. Commands exit 0 on success and 1 on failure, and `contextrie <command> --help` is passed to the command.
+
+#### `contextrie find`
+
+```bash
+bun cli/index.ts find "refund deadline"
+bun cli/index.ts find refund --json
+```
+
+`contextrie find <query> [--json]` runs [Find](#find--awaiting-review) on the repository rooted at the current directory. Several arguments are joined with spaces into one query, and `--` ends the options so that a query can start with `-`. Text output lists each candidate as `<path> (score N)`, followed by its indented reasons and passages, with a blank line between candidates. Each run of whitespace in record text and passages, line breaks included, is collapsed to one space. Multi-line YAML text therefore stays on its reason's line and cannot pass for another line; `--json` keeps the text unchanged. A final `Showing 20 of N candidates.` line appears when the limit cut the list. With no candidates, it prints `No candidates for "<query>".`. `--json` prints the whole `FindResult` as JSON indented by two spaces. Load diagnostics and unreadable files are reported on stderr as `contextrie find: <path>: …`.
+
+For the `docs/support/.contextrie` example from issue #66, with `docs/support/refunds.md` starting with `# Refunds` and `policies/refunds.md` containing `Refunds are allowed within 30 days.`:
+
+```text
+$ contextrie find refund
+/docs/support/refunds.md (score 4)
+  description: Explains when a customer can request a refund.
+  content: 1 matching line
+    1: # Refunds
+
+/policies/refunds.md (score 3)
+  reference from /docs/support/refunds.md: The refund deadline quoted here comes from this policy.
+  content: 1 matching line
+    1: Refunds are allowed within 30 days.
+```
+
+Exit status: 0 when candidates are found and no problem is reported. 1 when there are no candidates, or when any load diagnostic (`unreadable`, `syntax`, `not-mapping` or `invalid-setting`) or unreadable file is reported; the results are still printed. 2 for a usage error: a missing or empty query, or an unknown option.
 
 ## Status
 
-Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. `Contextrie` validates records, and `contextrie validate` reports the findings. Mirror, maintain, find, place and assess are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
+Version 1.0.0 is developed on the `v2` branch. [judgy](https://www.npmjs.com/package/judgy) (Jev provider) is the decision-model dependency for focused yes/no judgments; no code calls it yet. `Contextrie` loads and parses records and applies the root `ignore` setting while crawling. `Contextrie` validates records, and `contextrie validate` reports the findings. Find is implemented, with the `contextrie find` command. Mirror, maintain, place and assess are not implemented. The five module directories are agreed: catalog, search, mirror, validate, and loader.
 
 ## Development
 
