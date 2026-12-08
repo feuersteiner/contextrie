@@ -164,3 +164,9 @@ Each package installs dependencies independently. Run `bun install` in the relev
 | `docs/` | `bun run dev`, `bun run check`, `bun run build` | [Docs](./docs/README.md) |
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for contribution guidelines.
+
+## License
+
+[MIT](LICENSE).
+
+Built by [@feuersteiner](https://github.com/feuersteiner) with [@mlgxiii](https://github.com/mlgxiii).
